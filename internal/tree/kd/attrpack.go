@@ -67,6 +67,10 @@ type attrStats struct {
 	entries []model.AttributeLayoutEntry
 	mins    []attrScalar
 	maxs    []attrScalar
+	// first holds the values of the first point, and varies which attributes
+	// had other bits at a later one.
+	first  model.AttributeValues
+	varies []bool
 }
 
 func newAttrStats(entries []model.AttributeLayoutEntry) *attrStats {
@@ -74,6 +78,7 @@ func newAttrStats(entries []model.AttributeLayoutEntry) *attrStats {
 		entries: entries,
 		mins:    make([]attrScalar, len(entries)),
 		maxs:    make([]attrScalar, len(entries)),
+		varies:  make([]bool, len(entries)),
 	}
 }
 
@@ -81,8 +86,14 @@ func (s *attrStats) observe(values model.AttributeValues) {
 	if len(values) == 0 {
 		return
 	}
+	if s.first == nil {
+		s.first = append(s.first, values...)
+	}
 	for i := range s.entries {
 		e := &s.entries[i]
+		if !s.varies[i] && string(values[e.Offset:e.Offset+e.Size]) != string(s.first[e.Offset:e.Offset+e.Size]) {
+			s.varies[i] = true
+		}
 		raw := values[e.Offset : e.Offset+e.Size]
 		mn, mx := &s.mins[i], &s.maxs[i]
 		switch e.Type {
@@ -126,6 +137,10 @@ func (s *attrStats) observe(values model.AttributeValues) {
 func (s *attrStats) apply(summaries []model.AttributeSummary) {
 	for i := range s.entries {
 		e := &s.entries[i]
+		if s.first != nil {
+			summaries[e.SourceIndex].Constant = !s.varies[i]
+			summaries[e.SourceIndex].First = s.first[e.Offset : e.Offset+e.Size]
+		}
 		if !s.mins[i].set {
 			continue
 		}

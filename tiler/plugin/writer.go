@@ -4,6 +4,7 @@ import (
 	"io"
 
 	"github.com/mfbonfigli/gotiler/v3/tiler/model"
+	"github.com/mfbonfigli/gotiler/v3/tiler/pointcloud"
 	"github.com/mfbonfigli/gotiler/v3/tiler/tree"
 	"github.com/mfbonfigli/gotiler/v3/version"
 )
@@ -51,3 +52,36 @@ func ChainWriterMiddleware(base WriterProvider, middlewares ...WriterMiddleware)
 	}
 	return next
 }
+
+// Projection converts a flat X,Y,Z slice in place from the reference system of
+// the input to EPSG:4978. It is safe for concurrent use.
+type Projection func(flatCoords []float64) error
+
+// TilePiece is one content file with points on the integer grid of the LAS
+// file. A node has several when one matrix cannot place all its points well.
+type TilePiece struct {
+	// Content is the name of the file in the data folder.
+	Content string
+	// Min and Max are the integer bounds of the points.
+	Min, Max [3]int32
+	// ToECEF places the positions of the file in EPSG:4978, as rows of a
+	// matrix. The positions are (integer - Min) * LasGrid.PositionStep.
+	ToECEF [3][4]float64
+}
+
+// LasGridEncoder is a GeometryEncoder that keeps the integer coordinates of
+// LAS/LAZ files. It needs points read with pointcloud.AttrLasRecord, and the
+// writer places every file it writes with a transform of its own.
+type LasGridEncoder interface {
+	GeometryEncoder
+	// UseLasGrid is called once before the first tile.
+	UseLasGrid(grid pointcloud.LasGrid, project Projection)
+	WritePieces(n tree.Node, wp WriterProvider, prefix string) ([]TilePiece, error)
+	// TilesetExtensions names the 3D Tiles extensions of the content.
+	TilesetExtensions() []string
+}
+
+// StoredOnce reports whether a LasGridEncoder leaves the field out of the
+// tiles, because all points have the same bits in it, for the writer to put
+// the value in the tileset metadata.
+func StoredOnce(s model.AttributeSummary) bool { return s.Constant }

@@ -35,7 +35,9 @@ type Tile struct {
 	Transform *[16]float64
 	// Content is the URI of the tile's content, relative to the tileset root,
 	// as in "data/0d.glb", or empty for a tile without content.
-	Content  string
+	Content string
+	// Metadata is the metadata entity of the tile, or nil for none.
+	Metadata any
 	Children []*Tile
 }
 
@@ -46,6 +48,9 @@ type Header struct {
 	ExtensionsUsed     []string
 	ExtensionsRequired []string
 	Extensions         map[string]any
+	// Schema is the metadata schema of files whose tiles carry metadata.
+	// tileset.json uses it when RootOnly has no schema.
+	Schema any
 }
 
 // RootOnly holds what only the root tileset.json carries, as viewers read it
@@ -63,6 +68,9 @@ type Options struct {
 	// top levels move into external tilesets. 0 keeps every tile in
 	// tileset.json.
 	MaxTiles int
+	// KeepBoxes writes the boxes as they are, for trees whose tiles use
+	// different units.
+	KeepBoxes bool
 }
 
 // Result describes a written tileset.
@@ -97,6 +105,7 @@ type tileJSON struct {
 	GeometricError float64            `json:"geometricError"`
 	Refine         string             `json:"refine,omitempty"`
 	Transform      *[16]float64       `json:"transform,omitempty"`
+	Metadata       any                `json:"metadata,omitempty"`
 	Content        *contentJSON       `json:"content,omitempty"`
 	Children       []*tileJSON        `json:"children,omitempty"`
 }
@@ -139,7 +148,9 @@ func Write(create Create, root *Tile, header Header, rootOnly RootOnly, opts Opt
 		return Result{}, fmt.Errorf("the most tiles per tileset file must be 0 or more, not %d", opts.MaxTiles)
 	}
 	w := &writer{create: create, header: header, maxTiles: opts.MaxTiles, sizes: map[*Tile]int{}, names: map[string]bool{}}
-	w.gridScale = gridScale(root.Box)
+	if !opts.KeepBoxes {
+		w.gridScale = gridScale(root.Box)
+	}
 	w.size(root)
 	w.names[RootFilename] = true
 	if err := w.writeFile(RootFilename, root, rootOnly); err != nil {
@@ -175,6 +186,13 @@ func (w *writer) size(t *Tile) int {
 func (w *writer) writeFile(name string, root *Tile, rootOnly RootOnly) error {
 	dir := path.Dir(name)
 	rootJSON, externals := w.layout(root, dir)
+	if name != RootFilename {
+		// The tile that refers to this file carries the transform.
+		rootJSON.Transform = nil
+	}
+	if rootOnly.Schema == nil {
+		rootOnly.Schema = w.header.Schema
+	}
 	for _, e := range externals {
 		if err := w.writeFile(e.name, e.root, RootOnly{}); err != nil {
 			return err
@@ -245,12 +263,12 @@ func (w *writer) layout(root *Tile, dir string) (*tileJSON, []external) {
 				parent.json.Children = append(parent.json.Children, childJSON)
 				tiles += size
 			case size <= w.maxTiles || tiles+len(queue) >= w.maxTiles:
-				// The tile in its place takes no transform: the external
-				// tileset's root keeps it.
+				// The tile in its place keeps the transform, as its bounding
+				// volume needs it too, and the external tileset's root drops it.
 				name := w.externalName(child)
 				externals = append(externals, external{name, child})
 				standIn := w.tileJSON(child, parent.tile, dir)
-				standIn.Transform = nil
+				standIn.Metadata = nil
 				standIn.Content = &contentJSON{URI: relative(dir, name)}
 				parent.json.Children = append(parent.json.Children, standIn)
 				tiles++
@@ -281,6 +299,7 @@ func (w *writer) tileJSON(t, parent *Tile, dir string) *tileJSON {
 		BoundingVolume: boundingVolumeJSON{Box: roundBox(t.Box, w.gridScale)},
 		GeometricError: roundError(t.GeometricError),
 		Transform:      t.Transform,
+		Metadata:       t.Metadata,
 	}
 	if parent == nil || t.Refine != parent.Refine {
 		j.Refine = t.Refine

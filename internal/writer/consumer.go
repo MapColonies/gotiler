@@ -97,8 +97,13 @@ func (c *StandardConsumer) doWork(workUnit *WorkUnit) error {
 	node := workUnit.Node
 
 	// encodes and writes the geometries to the disk as a .pnts/.glb file
-	err := c.encoder.Write(node, workUnit.WriterProvider, workUnit.Prefix)
-	if err != nil {
+	if e, ok := c.encoder.(plugin.LasGridEncoder); ok && workUnit.OnPieces != nil {
+		pieces, err := e.WritePieces(node, workUnit.WriterProvider, workUnit.Prefix)
+		if err != nil {
+			return err
+		}
+		workUnit.OnPieces(workUnit.Prefix, pieces)
+	} else if err := c.encoder.Write(node, workUnit.WriterProvider, workUnit.Prefix); err != nil {
 		return err
 	}
 	if workUnit.OnDone != nil {

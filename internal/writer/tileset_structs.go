@@ -17,13 +17,15 @@ type TilesetSchema struct {
 
 // TilesetSchemaClass is one class of a 3D Tiles 1.1 metadata schema.
 type TilesetSchemaClass struct {
-	Properties map[string]TilesetClassProperty `json:"properties"`
+	Description string                          `json:"description,omitempty"`
+	Properties  map[string]TilesetClassProperty `json:"properties"`
 }
 
 // TilesetClassProperty is one property definition of a metadata class.
 type TilesetClassProperty struct {
 	Type          string `json:"type"`
 	ComponentType string `json:"componentType,omitempty"`
+	Required      bool   `json:"required,omitempty"`
 }
 
 // TilesetMetadata is the 3D Tiles 1.1 metadata entity of a tileset.

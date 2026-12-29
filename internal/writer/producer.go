@@ -20,6 +20,8 @@ type StandardProducer struct {
 	// onTile, when non-nil, is set as the OnDone callback on every WorkUnit produced.
 	// The consumer calls it after successfully writing the tile, enabling progress tracking.
 	onTile func()
+	// onPieces is set as the OnPieces callback on every WorkUnit produced.
+	onPieces func(prefix string, pieces []plugin.TilePiece)
 }
 
 func NewStandardProducer(wp plugin.WriterProvider) Producer {
@@ -64,8 +66,9 @@ func (p *StandardProducer) produce(errchan chan error, prefix string, node tree.
 			WriterProvider: p.writerProvider,
 			Prefix:         prefix,
 			OnDone:         p.onTile,
+			OnPieces:       p.onPieces,
 		}
-	} else {
+	} else if p.onPieces == nil || node.TotalNumberOfPoints() == 0 {
 		errchan <- fmt.Errorf("unexpected error: found tile without points: %v", node)
 		return
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/mfbonfigli/gotiler/v3/internal/tileset"
 	"github.com/mfbonfigli/gotiler/v3/internal/viewer"
 	"github.com/mfbonfigli/gotiler/v3/plugins/compression"
+	"github.com/mfbonfigli/gotiler/v3/plugins/exactlaz"
 
 	// registers the .e57 reader with the point cloud reader registry
 	_ "github.com/mfbonfigli/gotiler/v3/plugins/e57"
@@ -464,6 +465,12 @@ func getFlags(c *cliOpts) []cli.Flag {
 			Usage:       `only with --compression meshopt: compress the tiles with the Khronos KHR_meshopt_compression extension and its version 1 codec, which produces smaller tiles than the default EXT_meshopt_compression. Fewer viewers support it: CesiumJS added it in version 1.143.`,
 			Destination: &c.meshoptKHR,
 		},
+		&cli.BoolFlag{
+			Name:        "exact",
+			Value:       c.exact,
+			Usage:       "keep every point and the original bits of every field of a LAS/LAZ file, as .pnts tiles with 3DTILES_draco_point_compression in a 3D Tiles 1.1 tileset. Replaces the options that select, change or drop data.",
+			Destination: &c.exact,
+		},
 		&cli.Float64Flag{
 			Name:        "subsample",
 			Value:       c.subsample,
@@ -521,6 +528,7 @@ type cliOpts struct {
 	// output and pipeline extensions
 	compression     string
 	meshoptKHR      bool
+	exact           bool
 	subsample       float64
 	geoTIFFColorize string
 	threeTZ         bool
@@ -600,6 +608,9 @@ func (c *cliOpts) validate() {
 	}
 	if c.meshoptKHR && (c.compression != "meshopt" || c.version == "1.0") {
 		log.Fatal("--meshopt-khr requires --compression meshopt and tileset version 1.1")
+	}
+	if c.exact && (c.refineMode != "add" || c.version == "1.0" || c.zOffset != 0 || c.colorize != "" || c.subsample != 100 || c.geoTIFFColorize != "" || c.placementMode() || c.meshoptKHR) {
+		log.Fatal("--exact cannot be combined with --version 1.0, --refine-mode replace, --meshopt-khr, --crs local or options that change or drop points")
 	}
 	if c.subsample <= 0 || c.subsample > 100 {
 		log.Fatalf("--subsample: percentage must be in (0, 100], got %v", c.subsample)
@@ -852,6 +863,8 @@ func (c *cliOpts) printSummary(input, mode string) {
 
 func (c *cliOpts) compressionSummary() string {
 	switch {
+	case c.exact:
+		return "3DTILES_draco_point_compression, lossless"
 	case c.compression == "none":
 		return "Disabled"
 	case c.version == "1.0":
@@ -1011,6 +1024,24 @@ func parseColorizerModifier(mod string) (mutator.ColorizerOption, error) {
 
 func (c *cliOpts) getTilerOptions() *tiler.TilerOptions {
 	c.validate()
+	if c.exact {
+		c.attributes, c.includeWithheld = "all, unchanged", true
+		progressCb := tiler.ProgressCallback(progressListener)
+		if c.plain {
+			progressCb = plainListener
+		}
+		return tiler.NewTilerOptions(
+			tiler.WithPointsPerTile(c.pointsPerTile),
+			tiler.WithParentPoints(exactlaz.ParentPoints(c.pointsPerTile)),
+			tiler.WithParentSize(exactlaz.ParentSize),
+			tiler.WithProgressCallback(progressCb),
+			tiler.WithEncoder(exactlaz.EncoderExactPNTS),
+			tiler.WithInitialGeometricError(c.initialGeometricError),
+			tiler.WithGECorrection(c.geCorrection),
+			tiler.WithMaxTilesPerTileset(c.maxTilesPerTileset),
+			tiler.WithAttributes(exactlaz.Attributes()),
+		)
+	}
 	mutators := []mutator.Mutator{
 		mutator.NewZOffset(float32(c.zOffset)),
 	}

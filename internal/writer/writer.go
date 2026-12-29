@@ -47,6 +47,8 @@ type StandardWriter struct {
 	// maxTilesPerTileset is the most tiles a tileset JSON file holds before
 	// subtrees move into external tilesets, 0 for a single tileset.json.
 	maxTilesPerTileset int
+	// exact is set when the encoder places its tiles on the LAS grid.
+	exact *exactPlacer
 }
 
 func init() {
@@ -84,8 +86,18 @@ func NewWriter(basePath string, options ...func(*StandardWriter)) (*StandardWrit
 	w.tilesetVersion = encoder.TilesetVersion()
 	w.contentFilename = encoder.ContentFilename()
 
+	if e, ok := encoder.(plugin.LasGridEncoder); ok {
+		if w.exact == nil {
+			return nil, fmt.Errorf("geometry encoder %q needs LAS or LAZ input", w.encoderID)
+		}
+		w.exact.extensions = e.TilesetExtensions()
+	}
 	w.consumerFunc = func() Consumer {
-		return NewStandardConsumer(WithGeometryEncoder(w.encoderFactory(w.attributes)))
+		encoder := w.encoderFactory(w.attributes)
+		if e, ok := encoder.(plugin.LasGridEncoder); ok {
+			e.UseLasGrid(w.exact.grid, w.exact.project)
+		}
+		return NewStandardConsumer(WithGeometryEncoder(encoder))
 	}
 
 	return w, nil
@@ -209,6 +221,16 @@ func (w *StandardWriter) Write(t tree.Tree, folderName string, ctx context.Conte
 		}
 	}
 
+	if w.exact != nil {
+		producerFn = func(wp plugin.WriterProvider) Producer {
+			p := &StandardProducer{writerProvider: PrefixWriterProvider(wp, dataFolder), onPieces: w.exact.add}
+			if reporter != nil {
+				p.onTile = afterTile
+			}
+			return p
+		}
+	}
+
 	// init channel where consumers can eventually submit errors that prevented them to finish the job
 	errorChannel := make(chan error)
 
@@ -292,6 +314,9 @@ func (w *StandardWriter) Write(t tree.Tree, folderName string, ctx context.Conte
 // writeTileset writes tileset.json, and the external tilesets of a large
 // tree, after the tiles.
 func (w *StandardWriter) writeTileset(t tree.Tree, wp plugin.WriterProvider) error {
+	if w.exact != nil {
+		return w.exact.writeTileset(w, t, wp)
+	}
 	root := w.buildTileTree(t.RootNode(), "")
 	header := tileset.Header{Version: string(w.tilesetVersion)}
 	opts := tileset.Options{MaxTiles: w.maxTilesPerTileset}

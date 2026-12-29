@@ -5,9 +5,11 @@ import (
 	"runtime"
 
 	"github.com/mfbonfigli/gotiler/v3/internal/tileset"
+	"github.com/mfbonfigli/gotiler/v3/tiler/coord"
 	"github.com/mfbonfigli/gotiler/v3/tiler/model"
 	"github.com/mfbonfigli/gotiler/v3/tiler/mutator"
 	"github.com/mfbonfigli/gotiler/v3/tiler/plugin"
+	"github.com/mfbonfigli/gotiler/v3/tiler/pointcloud"
 )
 
 type TilerOptions struct {
@@ -20,6 +22,8 @@ type TilerOptions struct {
 	progressCallback      ProgressCallback
 	encoderID             string
 	initialGeometricError float64
+	parentPoints          int
+	parentSize            float64
 	geCorrection          float64
 	maxTilesPerTileset    int
 	attributes            model.Attributes
@@ -27,6 +31,9 @@ type TilerOptions struct {
 	writerMiddleware      []plugin.WriterMiddleware
 	writerFinalizers      []plugin.WriterFinalizer
 	treeProvider          TreeProvider
+	// set for one run when the input is read with pointcloud.AttrLasRecord
+	lasGrid      pointcloud.LasGrid
+	lasConverter coord.Converter
 }
 
 // Apply applies the given option functions to the TilerOptions in-place.
@@ -89,6 +96,9 @@ func (opts *TilerOptions) validate() error {
 	case model.RefineAdd, model.RefineReplace:
 	default:
 		return fmt.Errorf("unsupported refine mode %q; supported modes: %q, %q", opts.refineMode, model.RefineAdd, model.RefineReplace)
+	}
+	if opts.attributes.Has(pointcloud.AttrLasRecord) && (opts.refineMode != model.RefineAdd || len(opts.mutators) > 0) {
+		return fmt.Errorf("exact output needs refine mode %q and no mutators, as they change or repeat points", model.RefineAdd)
 	}
 	return nil
 }
@@ -225,6 +235,19 @@ func WithWriterFinalizer(finalizers ...plugin.WriterFinalizer) tilerOptionsFn {
 // This is intended for alternate spatial hierarchies or private tree implementations.
 func WithTreeProvider(provider TreeProvider) tilerOptionsFn {
 	return func(o *TilerOptions) { o.treeProvider = provider }
+}
+
+// WithParentPoints limits how many points a tile takes from the more detailed
+// tiles below it. 0, the default, takes half of the points of each of them.
+func WithParentPoints(n int) tilerOptionsFn {
+	return func(o *TilerOptions) { o.parentPoints = n }
+}
+
+// WithParentSize leaves tiles with a side of more than the given meters
+// without points, unless they have no more detailed tiles below them. 0, the
+// default, gives points to all tiles.
+func WithParentSize(meters float64) tilerOptionsFn {
+	return func(o *TilerOptions) { o.parentSize = meters }
 }
 
 // WithInitialGeometricError sets the minimum target geometric error in meters for the root tile.

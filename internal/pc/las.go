@@ -105,6 +105,7 @@ type lasPointEncoder struct {
 	eightBitColor bool
 	plan          lasEncodePlan  // byte offsets of requested standard fields, resolved at construction
 	extraAttrs    []lasExtraAttr // requested extra-byte attributes, resolved at construction
+	record        *lasRecordPlan // set to pack whole point records instead
 	arena         model.AttributeValuesArena
 	scanBuf       golaz.Point
 }
@@ -132,7 +133,13 @@ func newGoLasReader(fileName string, crs string, eightBitColor bool, attrs model
 	}
 	f := &GoLasReader{r: r, crs: crs}
 	f.eightBitColor = eightBitColor
-	if len(attrs) > 0 {
+	if attrs.Has(pointcloud.AttrLasRecord) {
+		if f.record, err = newLasRecordPlan(r, crs); err != nil {
+			r.Close()
+			return nil, err
+		}
+		f.schema = f.record.schema
+	} else if len(attrs) > 0 {
 		f.requested = buildRequestedMap(attrs)
 		f.extraAttrs = f.buildExtraAttrPlan()
 		f.buildSchema()
@@ -155,7 +162,7 @@ func (f *GoLasReader) newChunkDecoder() (lasChunkDecoder, error) {
 	if err != nil {
 		return nil, err
 	}
-	enc := &lasPointEncoder{eightBitColor: f.eightBitColor, plan: f.plan, extraAttrs: f.extraAttrs}
+	enc := &lasPointEncoder{eightBitColor: f.eightBitColor, plan: f.plan, extraAttrs: f.extraAttrs, record: f.record}
 	return func(chunk int, dst []geom.Point64) ([]geom.Point64, error) {
 		if err := dec.Load(chunk); err != nil {
 			return dst, err
@@ -450,6 +457,11 @@ func b2u8(v bool) byte {
 // encodeAttributes encodes the requested attributes of the point in scanBuf
 // into a packed AttributeValues buffer laid out per the schema of the reader.
 func (f *lasPointEncoder) encodeAttributes() model.AttributeValues {
+	if f.record != nil {
+		blob := f.arena.Alloc(f.record.size)
+		f.record.encode(blob, &f.scanBuf)
+		return blob
+	}
 	p := &f.plan
 	if p.size == 0 {
 		return nil
