@@ -18,4 +18,4 @@ All input files of one tileset need the same scale, offset and fields. Options t
 
 ## Building
 
-The package needs the Draco 1.5 C++ library, found with `pkg-config draco`. The Dockerfile does not install it yet.
+The package needs the Draco 1.5 C++ library, found with `pkg-config draco`. The Docker and macOS builds install it with vcpkg and link it statically.

@@ -79,7 +79,7 @@ Install vcpkg dependencies:
 git clone https://github.com/Microsoft/vcpkg.git C:\vcpkg
 cd C:\vcpkg
 .\bootstrap-vcpkg.bat -disableMetrics
-.\vcpkg.exe install sqlite3[core,tool] tiff zlib --triplet=x64-mingw-static
+.\vcpkg.exe install sqlite3[core,tool] tiff zlib draco --triplet=x64-mingw-static
 ```
 
 Build PROJ statically, following the Dockerfile for the canonical version and flags. The shape is:
@@ -106,8 +106,9 @@ Then build:
 ```powershell
 $env:PKG_CONFIG_PATH="C:\usr\local\lib\pkgconfig;C:\vcpkg\installed\x64-mingw-static\lib\pkgconfig"
 $env:CC="x86_64-w64-mingw32-gcc"
+$env:CXX="x86_64-w64-mingw32-g++"
 $env:CGO_ENABLED="1"
-$env:CGO_LDFLAGS="-LC:/vcpkg/installed/x64-mingw-static/lib -g -O2 -static -lstdc++ -lsqlite3 -ltiff -lz -ljpeg -llzma -lm"
+$env:CGO_LDFLAGS="-LC:/usr/local/lib -LC:/vcpkg/installed/x64-mingw-static/lib -g -O2 -static -lproj -lstdc++ -lsqlite3 -ltiff -lz -ljpeg -llzma -lm"
 $env:PROJ_DATA="C:\usr\local\share\proj"
 
 go build -o ./bin/gotiler.exe ./cmd/main.go
@@ -120,7 +121,7 @@ For Ubuntu-like environments, follow the Dockerfile steps:
 
 1. Install build tools, CMake, pkg-config, SQLite, TIFF, and GCC.
 2. Bootstrap vcpkg.
-3. Install `sqlite3[core,tool]` and `tiff`.
+3. Install `sqlite3[core,tool]`, `tiff` and `draco`.
 4. Build PROJ statically with the same flags used by the Dockerfile.
 5. Export `PKG_CONFIG_PATH`, `CGO_ENABLED`, `CGO_LDFLAGS`, and `PROJ_DATA`.
 6. Run `go test ./...`.

@@ -80,7 +80,7 @@ set(VCPKG_OSX_ARCHITECTURES arm64)
 set(VCPKG_OSX_DEPLOYMENT_TARGET $macos_min)
 EOF
 
-"$vcpkg_root/vcpkg" install "sqlite3[core,tool]" tiff \
+"$vcpkg_root/vcpkg" install "sqlite3[core,tool]" tiff draco \
     --triplet=arm64-osx --overlay-triplets="$deps/triplets"
 
 # -------------------------------------------------------------------
@@ -160,4 +160,5 @@ bash scripts/3p-license-gen.sh --out "$out/THIRD-PARTY-LICENSES.md" \
     --notice "libtiff=$vcpkg_installed/share/tiff/copyright" \
     --notice "libjpeg-turbo=$vcpkg_installed/share/libjpeg-turbo/copyright" \
     --notice "liblzma (XZ Utils)=$vcpkg_installed/share/liblzma/copyright" \
-    --notice "zlib=$vcpkg_installed/share/zlib/copyright"
+    --notice "zlib=$vcpkg_installed/share/zlib/copyright" \
+    --notice "Draco=$vcpkg_installed/share/draco/copyright"
