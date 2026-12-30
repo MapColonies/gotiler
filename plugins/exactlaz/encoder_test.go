@@ -47,7 +47,7 @@ func multiply(a, b [16]float64) (m [16]float64) {
 }
 
 // readBack returns a line per point with every field, and the position drawn.
-func readBack(t *testing.T, dir string) (lines []string, meta map[string]any, drawn map[string][3]float64) {
+func readBack(t *testing.T, dir string, glb bool) (lines []string, meta map[string]any, drawn map[string][3]float64) {
 	t.Helper()
 	drawn = map[string][3]float64{}
 	var step float64
@@ -65,6 +65,25 @@ func readBack(t *testing.T, dir string) (lines []string, meta map[string]any, dr
 		}
 		return f
 	}
+	add := func(name string, origin [3]int64, m [16]float64) {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		decode := exactlaz.DecodeForTest
+		if glb {
+			decode = exactlaz.DecodeGLBForTest
+		}
+		for _, p := range decode(t, b) {
+			var at [3]float64
+			for a := range 3 {
+				at[a] = m[a]*float64(p.Position[0]) + m[4+a]*float64(p.Position[1]) + m[8+a]*float64(p.Position[2]) + m[12+a]
+				p.Fields[string("XYZ"[a])] = origin[a] + p.Low[a] + int64(math.Round(float64(p.Position[a])/step))
+			}
+			lines = append(lines, fmt.Sprint(p.Fields))
+			drawn[fmt.Sprint(p.Fields["X"], p.Fields["Y"], p.Fields["Z"])] = at
+		}
+	}
 	var walk func(tile tileJSON, folder string, m [16]float64)
 	walk = func(tile tileJSON, folder string, m [16]float64) {
 		if tile.Transform != nil {
@@ -75,20 +94,11 @@ func readBack(t *testing.T, dir string) (lines []string, meta map[string]any, dr
 			if strings.HasSuffix(uri, ".json") {
 				walk(load(name).Root, path.Dir(name), m)
 			} else {
-				b, err := os.ReadFile(filepath.Join(dir, name))
-				if err != nil {
-					t.Fatal(err)
+				content := m
+				if glb { // 3D Tiles 1.1 turns glTF content from y-up to z-up
+					content = multiply(m, [16]float64{0: 1, 6: 1, 9: -1, 15: 1})
 				}
-				for _, p := range exactlaz.DecodeForTest(t, b) {
-					var at [3]float64
-					for a := range 3 {
-						at[a] = m[a]*float64(p.Position[0]) + m[4+a]*float64(p.Position[1]) + m[8+a]*float64(p.Position[2]) + m[12+a]
-						p.Fields[string("XYZ"[a])] = tile.Metadata.Properties.Origin[a] + p.Low[a] + int64(math.Round(float64(p.Position[a])/step))
-					}
-					line := fmt.Sprint(p.Fields)
-					lines = append(lines, line)
-					drawn[fmt.Sprint(p.Fields["X"], p.Fields["Y"], p.Fields["Z"])] = at
-				}
+				add(name, tile.Metadata.Properties.Origin, content)
 			}
 		}
 		for _, c := range tile.Children {
@@ -100,7 +110,64 @@ func readBack(t *testing.T, dir string) (lines []string, meta map[string]any, dr
 	step = meta["POSITION_STEP"].(float64)
 	walk(root.Root, "", [16]float64{0: 1, 5: 1, 10: 1, 15: 1})
 	slices.Sort(lines)
+	if glb {
+		// The 3D Tiles 2.0 draft file must draw the same points in the same places.
+		first, places := lines, drawn
+		lines, drawn = nil, map[string][3]float64{}
+		readDraft(t, dir, add)
+		slices.Sort(lines)
+		if !slices.Equal(lines, first) {
+			t.Error("root.tileset.gltf has other points than tileset.json")
+		}
+		for k, p := range places {
+			if q := drawn[k]; math.Hypot(math.Hypot(p[0]-q[0], p[1]-q[1]), p[2]-q[2]) > 1e-3 {
+				t.Fatalf("point %s is at %v in tileset.json and %v in root.tileset.gltf", k, p, q)
+			}
+		}
+	}
 	return lines, meta, drawn
+}
+
+// readDraft calls add with every tile of root.tileset.gltf.
+func readDraft(t *testing.T, dir string, add func(name string, origin [3]int64, m [16]float64)) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "root.tileset.gltf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g struct {
+		Nodes []struct {
+			Matrix        *[16]float64
+			Children      []int
+			ExternalAsset *int
+			Extensions    struct {
+				Metadata struct {
+					Properties struct {
+						Origin [3]int64 `json:"LAZ_ORIGIN"`
+					}
+				} `json:"EXT_structural_metadata"`
+			}
+		}
+		Files          []struct{ URI string }
+		ExternalAssets []struct{ File int }
+	}
+	if err := json.Unmarshal(b, &g); err != nil {
+		t.Fatal(err)
+	}
+	var walk func(node int, m [16]float64)
+	walk = func(node int, m [16]float64) {
+		n := g.Nodes[node]
+		if n.Matrix != nil {
+			m = multiply(m, *n.Matrix)
+		}
+		if n.ExternalAsset != nil {
+			add(g.Files[g.ExternalAssets[*n.ExternalAsset].File].URI, n.Extensions.Metadata.Properties.Origin, m)
+		}
+		for _, c := range n.Children {
+			walk(c, m)
+		}
+	}
+	walk(0, [16]float64{0: 1, 5: 1, 10: 1, 15: 1})
 }
 
 // writeLAZ writes n points spread over size meters, with random fields.
@@ -162,18 +229,25 @@ func TestEveryBitComesBack(t *testing.T) {
 		name  string
 		size  float64
 		scale [3]float64
+		glb   bool
 	}{
-		{"wide", 20000, [3]float64{0.001, 0.001, 0.001}},
-		{"different scales", 300, [3]float64{0.01, 0.01, 0.00037}},
+		{"wide", 20000, [3]float64{0.001, 0.001, 0.001}, false},
+		{"different scales", 300, [3]float64{0.01, 0.01, 0.00037}, false},
+		{"wide glb", 20000, [3]float64{0.001, 0.001, 0.001}, true},
+		{"different scales glb", 300, [3]float64{0.01, 0.01, 0.00037}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := filepath.Join(t.TempDir(), "in.laz")
 			want := writeLAZ(t, in, 20000, tc.size, tc.scale)
-			out, err := convert(t, in, "EPSG:32633")
+			encoder := exactlaz.EncoderExactPNTS
+			if tc.glb {
+				encoder = exactlaz.EncoderExactGLB
+			}
+			out, err := convert(t, in, "EPSG:32633", tiler.WithEncoder(encoder))
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, meta, drawn := readBack(t, out)
+			got, meta, drawn := readBack(t, out, tc.glb)
 			if !slices.Equal(got, want) {
 				t.Fatalf("%d points came back of %d, or their fields differ\n%s\n%s", len(got), len(want), got[0], want[0])
 			}

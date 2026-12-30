@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"testing"
 
+	"github.com/mfbonfigli/gotiler/v3/internal/meshopttest"
 	"github.com/mfbonfigli/gotiler/v3/tiler/model"
 	"github.com/mfbonfigli/gotiler/v3/tiler/plugin"
 	"github.com/mfbonfigli/gotiler/v3/version"
@@ -127,7 +128,7 @@ func TestCompressedEncoderStreamsDecodeToTileData(t *testing.T) {
 			if stream[0] != mode.header {
 				t.Fatalf("%s %s: stream header %#x, want %#x", mode.extension, name, stream[0], mode.header)
 			}
-			decoded, err := decodeMeshoptAttributes(stream, int(mustNumber(t, meshopt, "count")), int(mustNumber(t, meshopt, "byteStride")))
+			decoded, err := meshopttest.DecodeStream(stream, int(mustNumber(t, meshopt, "count")), int(mustNumber(t, meshopt, "byteStride")))
 			if err != nil {
 				t.Fatalf("%s %s: decode: %v", mode.extension, name, err)
 			}

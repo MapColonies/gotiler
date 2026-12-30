@@ -22,6 +22,7 @@ type exactPlacer struct {
 	grid       pointcloud.LasGrid
 	converter  coord.Converter
 	extensions []string
+	gltf       bool
 	mu         sync.Mutex
 	pieces     map[string][]plugin.TilePiece
 	correction float64
@@ -221,6 +222,12 @@ func (x *exactPlacer) writeTileset(w *StandardWriter, t tree.Tree, wp plugin.Wri
 	}
 	schema, metadata := x.metadata(t)
 	header := tileset.Header{Version: string(w.tilesetVersion), ExtensionsUsed: x.extensions, ExtensionsRequired: x.extensions, Schema: schema}
+	if x.gltf {
+		if err := writeDraftTileset(wp, root, schema, metadata); err != nil {
+			return err
+		}
+		turnTiles(root, true)
+	}
 	opts := tileset.Options{MaxTiles: w.maxTilesPerTileset, KeepBoxes: true}
 	if _, err := tileset.Write(tileset.Create(wp), root, header, tileset.RootOnly{Metadata: metadata}, opts); err != nil {
 		return fmt.Errorf("failed to write the tileset: %w", err)
@@ -257,9 +264,13 @@ func (x *exactPlacer) metadata(t tree.Tree) (TilesetSchema, TilesetMetadata) {
 			}
 		}
 	}
+	integers := "LAZ coordinate = (LAZ_ORIGIN of the tile + round(POSITION / POSITION_STEP) + POSITION_LOW) * LAZ_SCALE + LAZ_OFFSET. POSITION_LOW is 0 in tiles without it. Properties X_W0, X_W1, ... are the 16-bit words of value X, lowest first."
+	if x.gltf {
+		integers = "LAZ coordinate = (LAZ_ORIGIN of the tile + POSITION) * LAZ_SCALE + LAZ_OFFSET, where POSITION is the whole number in the accessor, before the scale POSITION_STEP of the node. A property X that is a vector of UINT16 and has no name of its own holds the 16-bit words of one value, lowest first. One with a name A__B__C holds A, B and C, where the 16-bit words of X are X_W0, X_W1, ..."
+	}
 	return TilesetSchema{ID: "laz", Classes: map[string]TilesetSchemaClass{
 		"dataset": {
-			Description: "LAZ coordinate = (LAZ_ORIGIN of the tile + round(POSITION / POSITION_STEP) + POSITION_LOW) * LAZ_SCALE + LAZ_OFFSET. POSITION_LOW is 0 in tiles without it. Properties X_W0, X_W1, ... are the 16-bit words of value X, lowest first. A vector named A__B__C holds A, B and C in its parts. FIELD_NAME_X is the name of X in the LAZ, where it differs. ALL_POINTS_X is the value of X for every point, and ALL_POINTS_BITS_X the bits of that value in hexadecimal.",
+			Description: integers + " A vector named A__B__C holds A, B and C in its parts. FIELD_NAME_X is the name of X in the LAZ, where it differs. ALL_POINTS_X is the value of X for every point, and ALL_POINTS_BITS_X the bits of that value in hexadecimal.",
 			Properties:  props,
 		},
 		"tile": {Properties: map[string]TilesetClassProperty{"LAZ_ORIGIN": {Type: "VEC3", ComponentType: "INT32", Required: true}}},

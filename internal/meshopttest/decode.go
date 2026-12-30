@@ -1,4 +1,5 @@
-package compression
+// Package meshopttest decodes meshopt streams, for the tests of the encoders.
+package meshopttest
 
 import (
 	"encoding/binary"
@@ -6,25 +7,25 @@ import (
 	"math/bits"
 )
 
-// meshoptDecodeStats counts the encoding features met while decoding.
-type meshoptDecodeStats struct {
-	controls [4]int // version 1 control modes, one per byte position and block
-	widths   [9]int // group bit widths
-	channels [3]int // version 1 channel modes
+// DecodeStats counts the encoding features met while decoding.
+type DecodeStats struct {
+	Controls [4]int // version 1 control modes, one per byte position and block
+	Widths   [9]int // group bit widths
+	Channels [3]int // version 1 channel modes
 }
 
-// decodeMeshoptAttributes decodes a meshopt ATTRIBUTES stream, version 0
+// DecodeStream decodes a meshopt ATTRIBUTES stream, version 0
 // (EXT_meshopt_compression) or 1 (KHR_meshopt_compression), holding count
 // elements of stride bytes. It is a straightforward, independent
 // implementation of the bitstream specification, including its validity
 // rules, used to check the encoders.
-func decodeMeshoptAttributes(src []byte, count, stride int) ([]byte, error) {
-	return decodeMeshoptAttributesStats(src, count, stride, &meshoptDecodeStats{})
+func DecodeStream(src []byte, count, stride int) ([]byte, error) {
+	return DecodeStreamStats(src, count, stride, &DecodeStats{})
 }
 
-// decodeMeshoptAttributesStats is decodeMeshoptAttributes also recording the
+// DecodeStreamStats is DecodeStream also recording the
 // features of the stream into stats.
-func decodeMeshoptAttributesStats(src []byte, count, stride int, stats *meshoptDecodeStats) ([]byte, error) {
+func DecodeStreamStats(src []byte, count, stride int, stats *DecodeStats) ([]byte, error) {
 	if len(src) < 1 {
 		return nil, fmt.Errorf("empty stream")
 	}
@@ -54,7 +55,7 @@ func decodeMeshoptAttributesStats(src []byte, count, stride int, stats *meshoptD
 			if mode > 2 || (mode < 2 && c>>4 != 0) {
 				return nil, fmt.Errorf("invalid channel mode byte %#x", c)
 			}
-			stats.channels[mode]++
+			stats.Channels[mode]++
 		}
 	}
 
@@ -90,7 +91,7 @@ func decodeMeshoptAttributesStats(src []byte, count, stride int, stats *meshoptD
 			ctrl := 0
 			if version == 1 {
 				ctrl = int(control[k/4]>>((k%4)*2)) & 3
-				stats.controls[ctrl]++
+				stats.Controls[ctrl]++
 			}
 			switch ctrl {
 			case 3:
@@ -114,8 +115,8 @@ func decodeMeshoptAttributesStats(src []byte, count, stride int, stats *meshoptD
 				decoded := make([]byte, aligned)
 				for g := 0; g < groups; g++ {
 					width := widths[int(header[g/4]>>((g%4)*2))&3]
-					stats.widths[width]++
-					if err := decodeMeshoptGroup(read, decoded[g*16:g*16+16], width); err != nil {
+					stats.Widths[width]++
+					if err := decodeGroup(read, decoded[g*16:g*16+16], width); err != nil {
 						return nil, err
 					}
 				}
@@ -165,9 +166,9 @@ func decodeMeshoptAttributesStats(src []byte, count, stride int, stats *meshoptD
 	return out, nil
 }
 
-// decodeMeshoptGroup decodes one group of 16 delta bytes stored with the
+// decodeGroup decodes one group of 16 delta bytes stored with the
 // given bit width, using read to consume the stream.
-func decodeMeshoptGroup(read func(int) ([]byte, error), dst []byte, width int) error {
+func decodeGroup(read func(int) ([]byte, error), dst []byte, width int) error {
 	switch width {
 	case 0:
 		clear(dst)

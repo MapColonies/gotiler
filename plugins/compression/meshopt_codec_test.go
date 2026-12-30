@@ -9,6 +9,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"testing"
+
+	"github.com/mfbonfigli/gotiler/v3/internal/meshopttest"
 )
 
 // Streams encoded by the meshoptimizer reference encoder, see gen_vectors.mjs.
@@ -48,20 +50,20 @@ func readMeshoptVectors(t *testing.T) []meshoptVector {
 
 // assertMeshoptStatsCoverFormat fails unless stats include every control mode,
 // group bit width and channel mode of the version 1 format.
-func assertMeshoptStatsCoverFormat(t *testing.T, stats meshoptDecodeStats, channels bool) {
+func assertMeshoptStatsCoverFormat(t *testing.T, stats meshopttest.DecodeStats, channels bool) {
 	t.Helper()
-	for ctrl, n := range stats.controls {
+	for ctrl, n := range stats.Controls {
 		if n == 0 {
 			t.Errorf("no byte position used control mode %d", ctrl)
 		}
 	}
 	for _, width := range []int{0, 1, 2, 4, 8} {
-		if stats.widths[width] == 0 {
+		if stats.Widths[width] == 0 {
 			t.Errorf("no group used bit width %d", width)
 		}
 	}
 	if channels {
-		for mode, n := range stats.channels {
+		for mode, n := range stats.Channels {
 			if n == 0 {
 				t.Errorf("no channel used channel mode %d", mode)
 			}
@@ -73,7 +75,7 @@ func assertMeshoptStatsCoverFormat(t *testing.T, stats meshoptDecodeStats, chann
 // the reference encoder, so that the round trips below validate the Go
 // encoders against the reference implementation, not against themselves.
 func TestMeshoptDecoderMatchesReferenceEncoder(t *testing.T) {
-	var stats meshoptDecodeStats
+	var stats meshopttest.DecodeStats
 	for _, v := range readMeshoptVectors(t) {
 		input := readMeshoptVectorFile(t, v.Input)
 		for _, enc := range v.Encoded {
@@ -81,7 +83,7 @@ func TestMeshoptDecoderMatchesReferenceEncoder(t *testing.T) {
 			if got := int(stream[0] & 0x0f); got != enc.Version {
 				t.Fatalf("%s: stream version %d, want %d", enc.File, got, enc.Version)
 			}
-			decoded, err := decodeMeshoptAttributesStats(stream, v.Count, v.Stride, &stats)
+			decoded, err := meshopttest.DecodeStreamStats(stream, v.Count, v.Stride, &stats)
 			if err != nil {
 				t.Fatalf("%s: decode: %v", enc.File, err)
 			}
@@ -217,7 +219,7 @@ func TestMeshoptEncodersRoundTrip(t *testing.T) {
 		{"v1", 0xa1, encodeMeshoptAttributesV1Into},
 	}
 	for _, enc := range encoders {
-		var stats meshoptDecodeStats
+		var stats meshopttest.DecodeStats
 		for _, c := range meshoptTestCorpus() {
 			prefix := []byte{0xde, 0xad}
 			out := enc.encode(prefix, c.data, c.count, c.stride)
@@ -228,7 +230,7 @@ func TestMeshoptEncodersRoundTrip(t *testing.T) {
 			if stream[0] != enc.header {
 				t.Fatalf("%s %s: header %#x, want %#x", enc.name, c.name, stream[0], enc.header)
 			}
-			decoded, err := decodeMeshoptAttributesStats(stream, c.count, c.stride, &stats)
+			decoded, err := meshopttest.DecodeStreamStats(stream, c.count, c.stride, &stats)
 			if err != nil {
 				t.Fatalf("%s %s: decode: %v", enc.name, c.name, err)
 			}
@@ -258,7 +260,7 @@ func TestMeshoptV1ChannelModesRoundTrip(t *testing.T) {
 				channels[ch] = modes[(i+ch)%len(modes)]
 			}
 			stream := encodeMeshoptAttributesV1WithChannels(nil, c.data, c.count, c.stride, channels)
-			decoded, err := decodeMeshoptAttributes(stream, c.count, c.stride)
+			decoded, err := meshopttest.DecodeStream(stream, c.count, c.stride)
 			if err != nil {
 				t.Fatalf("%s channels %x: decode: %v", c.name, channels, err)
 			}

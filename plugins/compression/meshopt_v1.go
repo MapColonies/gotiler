@@ -371,3 +371,9 @@ func allZeroBytes(b []byte) bool {
 	}
 	return true
 }
+
+// EncodeMeshoptAttributesV1 appends the KHR_meshopt_compression encoding, in
+// mode ATTRIBUTES, of count elements of stride bytes, a multiple of 4 up to 256.
+func EncodeMeshoptAttributesV1(dst []byte, data []byte, count, stride int) []byte {
+	return encodeMeshoptAttributesV1Into(dst, data, count, stride)
+}
