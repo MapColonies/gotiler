@@ -20,7 +20,7 @@ Both have the same tiles and points.
 - **Vectors.** A column named `A__B__C` holds A, B and C. Columns are only joined when a file has more fields than WebGL can draw, which is 16 with the position and color.
 - **Fields with one value for all points** are stored once, in the metadata: `ALL_POINTS_X`, or `ALL_POINTS_BITS_X` in hexadecimal where a JSON number could change the value.
 - **Scan angle** is the stored integer. In point formats 6 to 10 one step is 0.006 degrees.
-- **Extra fields** keep their stored type. `FIELD_SCALE_X`, `FIELD_OFFSET_X` and `FIELD_NAME_X` hold their scale, offset and original name. A name that shaders cannot use, such as `filter`, becomes `FILTER_FIELD`.
+- **Extra fields** keep their stored type. `FIELD_SCALE_X`, `FIELD_OFFSET_X` and `FIELD_NAME_X` hold their scale, offset and original name. In an array field each value has its own scale and offset: `FIELD_SCALE_X_0` belongs to `X_0`. A name that shaders cannot use, such as `filter`, becomes `FILTER_FIELD`.
 
 ## glTF tiles
 

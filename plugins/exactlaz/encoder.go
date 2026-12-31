@@ -409,9 +409,9 @@ func columnLength(m [3][4]float64, c int) float64 {
 // lattice over the box, and returns the largest distance it is off.
 func (e *Encoder) place(lo, hi [3]int32) ([3][4]float64, float64, error) {
 	const side = 5
-	var size [3]float64 // at least 1000 steps, so flat boxes have a direction too
+	var size [3]float64 // at least 10 steps, so flat boxes have a direction too
 	for a := range size {
-		size[a] = max(float64(int64(hi[a])-int64(lo[a])), 1000)
+		size[a] = max(float64(int64(hi[a])-int64(lo[a])), 10)
 	}
 	var at [][3]float64
 	var xyz []float64
