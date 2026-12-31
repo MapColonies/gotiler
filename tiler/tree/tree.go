@@ -16,6 +16,12 @@ type Options struct {
 	PointsPerTile         int
 	RefineMode            model.RefineMode
 	InitialGeometricError float64
+	// ParentPoints is the most points a node takes from its children, 0 for
+	// half of theirs.
+	ParentPoints int
+	// ParentSize is the largest side in meters of nodes that take points from
+	// their children, 0 for any.
+	ParentSize float64
 	// Attributes is the full set that readers/tree storage should carry:
 	// output attributes plus mutator-only input attributes.
 	Attributes model.Attributes

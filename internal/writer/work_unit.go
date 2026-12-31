@@ -16,4 +16,6 @@ type WorkUnit struct {
 	Prefix string
 	// OnDone, when non-nil, is called by the consumer after the tile is successfully written.
 	OnDone func()
+	// OnPieces, when non-nil, receives the files a LasGridEncoder wrote.
+	OnPieces func(prefix string, pieces []plugin.TilePiece)
 }

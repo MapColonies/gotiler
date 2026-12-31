@@ -61,6 +61,10 @@ type AttributeSummary struct {
 	SkipIncomplete bool
 	Min            any
 	Max            any
+	// Constant is true when all points have the same bits.
+	Constant bool
+	// First holds the bytes of the value of the first point.
+	First []byte
 }
 
 // Attributes is an ordered list of optional per-point attribute names to include in output tiles.

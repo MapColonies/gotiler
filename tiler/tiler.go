@@ -56,6 +56,8 @@ func treeOptions(opts *TilerOptions, inputAttributes model.Attributes) tree.Opti
 		PointsPerTile:         effectivePointsPerTile(opts),
 		RefineMode:            opts.refineMode,
 		InitialGeometricError: opts.initialGeometricError,
+		ParentPoints:          opts.parentPoints,
+		ParentSize:            opts.parentSize,
 		Attributes:            inputAttributes,
 		OutputAttributes:      opts.attributes,
 	}
@@ -84,6 +86,8 @@ func NewGoTiler() (*GoTiler, error) {
 				kd.WithOutputAttributes(opts.OutputAttributes),
 				kd.WithDataFolder(output),
 				kd.WithRootTargetGeomErr(opts.InitialGeometricError),
+				kd.WithParentPoints(opts.ParentPoints),
+				kd.WithParentSize(opts.ParentSize),
 			)
 		},
 		writerProvider: func(folder string, opts *TilerOptions) (writer.Writer, error) {
@@ -95,6 +99,9 @@ func NewGoTiler() (*GoTiler, error) {
 				writer.WithGECorrection(opts.geCorrection),
 				writer.WithMaxTilesPerTileset(opts.maxTilesPerTileset),
 				writer.WithAttributes(opts.attributes),
+			}
+			if opts.lasConverter != nil {
+				writerOpts = append(writerOpts, writer.WithLasGrid(opts.lasGrid, opts.lasConverter))
 			}
 			if opts.writerProvider != nil {
 				writerOpts = append(writerOpts, writer.WithWriterProvider(opts.writerProvider))
@@ -245,6 +252,25 @@ func (t *GoTiler) processFiles(inputFiles []string, outputFolder string, sourceC
 		ItemTotal:   pointCount,
 	})
 
+	exactOpts := *opts
+	if opts.attributes.Has(pointcloud.AttrLasRecord) {
+		// Files that do not fit together are refused before the long phases.
+		if provider, ok := pointcloudFile.(pointcloud.LasGridProvider); ok {
+			exactOpts.lasGrid, err = provider.LasGrid()
+		} else {
+			err = fmt.Errorf("exact output needs LAS or LAZ input")
+		}
+		if err != nil {
+			tree.ReportProgress(reporter, tree.ProgressUpdate{
+				Phase:       "preparation",
+				Percent:     -1,
+				Message:     err.Error(),
+				IsMilestone: true,
+			})
+			return err
+		}
+	}
+
 	// PHASES 2+3: READING + SPLITTING — reservoir sampling and leaf distribution
 	err = tr.Load(pointcloudFile, convFactory, mutatorPipeline, ctx, reporter)
 	if err != nil {
@@ -258,8 +284,16 @@ func (t *GoTiler) processFiles(inputFiles []string, outputFolder string, sourceC
 	}
 
 	// PHASE 5: EXPORTING — write 3D tiles to disk
-	w, err := t.writerProvider(outputFolder, opts)
-	if err != nil {
+	var w writer.Writer
+	if opts.attributes.Has(pointcloud.AttrLasRecord) {
+		conv, convErr := convFactory()
+		if convErr != nil {
+			return convErr
+		}
+		defer conv.Cleanup()
+		exactOpts.lasConverter = conv
+	}
+	if w, err = t.writerProvider(outputFolder, &exactOpts); err != nil {
 		tree.ReportProgress(reporter, tree.ProgressUpdate{
 			Phase:       "exporting",
 			Percent:     -1,

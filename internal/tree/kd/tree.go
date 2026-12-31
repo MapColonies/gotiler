@@ -65,9 +65,15 @@ type Config struct {
 	ioFactory         IoFactory
 	writerPool        *lruWriterPool
 	rootTargetGeomErr float64 // 0 means derive from dataset bounds
-	attributes        model.Attributes
-	outputAttributes  model.Attributes
-	attrSummaries     []model.AttributeSummary
+	// parentPoints is the most points a node takes from its children, 0 for
+	// half of theirs.
+	parentPoints int
+	// parentSize is the largest side in meters of nodes that take points from
+	// their children, 0 for any.
+	parentSize       float64
+	attributes       model.Attributes
+	outputAttributes model.Attributes
+	attrSummaries    []model.AttributeSummary
 
 	// Slice pools, used to share memory buffers between tree nodes
 	pointPool   *utils.SlicePool[model.Point] // large: maxPointsPerLeaf*2, used in processNode for child points + ADD losers
@@ -193,6 +199,30 @@ func WithRootTargetGeomErr(ge float64) func(*Node) {
 	return func(t *Node) {
 		t.config.rootTargetGeomErr = ge
 	}
+}
+
+// WithParentPoints limits how many points a node takes from its children
+// together. Fewer points in the coarse levels leave the points of the detailed
+// tiles closer together, which makes them compress better. 0 takes half of the
+// points of each child.
+func WithParentPoints(n int) func(*Node) {
+	return func(t *Node) {
+		t.config.parentPoints = n
+	}
+}
+
+// WithParentSize leaves nodes with a side of more than the given meters
+// without points, unless they are leaves. 0 gives points to all nodes.
+func WithParentSize(meters float64) func(*Node) {
+	return func(t *Node) {
+		t.config.parentSize = meters
+	}
+}
+
+// tooWide reports whether the node is wider than the limit of WithParentSize.
+func (n *Node) tooWide() bool {
+	side := max(n.bounds.Xmax-n.bounds.Xmin, n.bounds.Ymax-n.bounds.Ymin)
+	return n.config.parentSize > 0 && side > n.config.parentSize
 }
 
 // WithAttributes sets the ordered generic attribute requests stored by the tree.
@@ -626,6 +656,9 @@ func (n *Node) insertLODChain(ctx context.Context) error {
 	if n.filename == "" {
 		return nil // root has no points; nothing to do
 	}
+	if n.tooWide() {
+		return nil
+	}
 	// Ensure the root is not marked as a leaf so GeometricError() is computed from the formula.
 	n.isLeaf = false
 
@@ -1014,7 +1047,11 @@ func (n *Node) processNode(ctx context.Context) error {
 
 	isAdd := cfg.refineMode == model.RefineAdd
 
+	n.updateBounds()
 	children := []*Node{n.left, n.right}
+	if n.tooWide() {
+		children = nil
+	}
 	for _, child := range children {
 		if child == nil || child.filename == "" {
 			continue
@@ -1052,6 +1089,9 @@ func (n *Node) processNode(ctx context.Context) error {
 		}
 
 		targetCount := len(points) / 2
+		if cfg.parentPoints > 0 {
+			targetCount = min(targetCount, max(1, cfg.parentPoints/2))
+		}
 		if targetCount == 0 {
 			cfg.pointPool.Put(pointsPtr)
 			continue
@@ -1090,7 +1130,11 @@ func (n *Node) processNode(ctx context.Context) error {
 		cfg.pointPool.Put(pointsPtr)
 	}
 
-	// 4. Update parent bounding box
+	return nil
+}
+
+// updateBounds sets the bounds of the node to those of its children.
+func (n *Node) updateBounds() {
 	pMinX, pMinY, pMinZ := math.MaxFloat64, math.MaxFloat64, math.MaxFloat64
 	pMaxX, pMaxY, pMaxZ := -math.MaxFloat64, -math.MaxFloat64, -math.MaxFloat64
 	hasValidChild := false
@@ -1142,8 +1186,6 @@ func (n *Node) processNode(ctx context.Context) error {
 	if hasValidChild {
 		n.bounds = geom.NewBoundingBox(pMinX, pMaxX, pMinY, pMaxY, pMinZ, pMaxZ)
 	}
-
-	return nil
 }
 
 // addBatch divides a collection of elements recursively into tree children branches.

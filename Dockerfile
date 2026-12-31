@@ -42,7 +42,7 @@ ENV PATH="/usr/local/go/bin:${PATH}"
 ##################################
 FROM builder-base AS linux-amd64-builder
 
-RUN /vcpkg/vcpkg install sqlite3[core,tool] tiff --triplet=x64-linux
+RUN /vcpkg/vcpkg install sqlite3[core,tool] tiff draco --triplet=x64-linux
 
 WORKDIR ${PROJECT_FOLDER}/${PROJ_VERSION}/build
 
@@ -75,9 +75,11 @@ RUN mkdir -p \
 # binaries whose only cgo comes from the standard library (e.g. anything using
 # net/http, like the s3upload tests) otherwise fail to link, and the static
 # executable would depend on the host glibc for name resolution
+# -lproj comes first: static libraries must precede the ones they use, and Go
+# decides the order in which the packages' own link flags follow these
 ENV PKG_CONFIG_PATH="/vcpkg/installed/x64-linux/lib/pkgconfig" \
     CGO_ENABLED="1" \
-    CGO_LDFLAGS="-L/vcpkg/installed/x64-linux/lib -g -O2 -static -lstdc++ -lsqlite3 -ltiff -lz -ljpeg -llzma -lm" \
+    CGO_LDFLAGS="-L/usr/local/lib -L/vcpkg/installed/x64-linux/lib -g -O2 -static -lproj -lstdc++ -lsqlite3 -ltiff -lz -ljpeg -llzma -lm" \
     GOFLAGS="-tags=netgo,osusergo"
 
 ARG VERSION="3.0.0-dev"
@@ -100,6 +102,7 @@ RUN bash scripts/3p-license-gen.sh --out /artifacts/linux-amd64/THIRD-PARTY-LICE
       --notice "libjpeg-turbo=/vcpkg/installed/x64-linux/share/libjpeg-turbo/copyright" \
       --notice "liblzma (XZ Utils)=/vcpkg/installed/x64-linux/share/liblzma/copyright" \
       --notice "zlib=/vcpkg/installed/x64-linux/share/zlib/copyright" \
+      --notice "Draco=/vcpkg/installed/x64-linux/share/draco/copyright" \
       --notice "GNU C Library (glibc)=/usr/share/doc/libc6/copyright" \
       --notice "GNU Lesser General Public License v2.1 (glibc)=/usr/share/common-licenses/LGPL-2.1"
 
@@ -114,7 +117,7 @@ RUN apt-get update \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-RUN /vcpkg/vcpkg install sqlite3[core,tool] tiff --triplet=arm64-linux
+RUN /vcpkg/vcpkg install sqlite3[core,tool] tiff draco --triplet=arm64-linux
 
 WORKDIR ${PROJECT_FOLDER}/${PROJ_VERSION}/build
 
@@ -149,13 +152,14 @@ RUN mkdir -p \
     /artifacts/tests/linux-arm64
 
 # netgo,osusergo: see the linux-amd64 builder
+# -lproj first: see the linux-amd64 builder
 ENV PKG_CONFIG_PATH="/vcpkg/installed/arm64-linux/lib/pkgconfig" \
     CC="aarch64-linux-gnu-gcc" \
     CXX="aarch64-linux-gnu-g++" \
     GOOS="linux" \
     GOARCH="arm64" \
     CGO_ENABLED="1" \
-    CGO_LDFLAGS="-L/vcpkg/installed/arm64-linux/lib -g -O2 -static -lstdc++ -lsqlite3 -ltiff -lz -ljpeg -llzma -lm" \
+    CGO_LDFLAGS="-L/usr/local/lib -L/vcpkg/installed/arm64-linux/lib -g -O2 -static -lproj -lstdc++ -lsqlite3 -ltiff -lz -ljpeg -llzma -lm" \
     GOFLAGS="-tags=netgo,osusergo"
 
 ARG VERSION="3.0.0-dev"
@@ -178,6 +182,7 @@ RUN bash scripts/3p-license-gen.sh --out /artifacts/linux-arm64/THIRD-PARTY-LICE
       --notice "libjpeg-turbo=/vcpkg/installed/arm64-linux/share/libjpeg-turbo/copyright" \
       --notice "liblzma (XZ Utils)=/vcpkg/installed/arm64-linux/share/liblzma/copyright" \
       --notice "zlib=/vcpkg/installed/arm64-linux/share/zlib/copyright" \
+      --notice "Draco=/vcpkg/installed/arm64-linux/share/draco/copyright" \
       --notice "GNU C Library (glibc)=/usr/share/doc/libc6-arm64-cross/copyright" \
       --notice "GNU Lesser General Public License v2.1 (glibc)=/usr/share/common-licenses/LGPL-2.1"
 
@@ -198,7 +203,7 @@ ENV CMAKE_C_COMPILER=x86_64-w64-mingw32-gcc
 ENV CMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++
 ENV CMAKE_SYSTEM_NAME=Windows
 
-RUN /vcpkg/vcpkg install sqlite3[core,tool] tiff zlib --triplet=x64-mingw-static
+RUN /vcpkg/vcpkg install sqlite3[core,tool] tiff zlib draco --triplet=x64-mingw-static
 
 WORKDIR ${PROJECT_FOLDER}/${PROJ_VERSION}/build
 
@@ -233,10 +238,12 @@ RUN mkdir -p \
 
 RUN ln -s /usr/local/lib/libproj.a /usr/local/lib/libproj_9.a
 
+# -lproj first: see the linux-amd64 builder
 ENV PKG_CONFIG_PATH="/vcpkg/installed/x64-mingw-static/lib/pkgconfig" \
     CC="x86_64-w64-mingw32-gcc" \
+    CXX="x86_64-w64-mingw32-g++" \
     CGO_ENABLED="1" \
-    CGO_LDFLAGS="-L/vcpkg/installed/x64-mingw-static/lib -g -O2 -static -lstdc++ -lsqlite3 -ltiff -lzs -ljpeg -llzma -lm" \
+    CGO_LDFLAGS="-L/usr/local/lib -L/vcpkg/installed/x64-mingw-static/lib -g -O2 -static -lproj -lstdc++ -lsqlite3 -ltiff -lzs -ljpeg -llzma -lm" \
     GOOS="windows" \
     GOARCH="amd64"
 
@@ -260,6 +267,7 @@ RUN bash scripts/3p-license-gen.sh --out /artifacts/windows-amd64/THIRD-PARTY-LI
       --notice "libjpeg-turbo=/vcpkg/installed/x64-mingw-static/share/libjpeg-turbo/copyright" \
       --notice "liblzma (XZ Utils)=/vcpkg/installed/x64-mingw-static/share/liblzma/copyright" \
       --notice "zlib=/vcpkg/installed/x64-mingw-static/share/zlib/copyright" \
+      --notice "Draco=/vcpkg/installed/x64-mingw-static/share/draco/copyright" \
       --notice "mingw-w64 runtime=/usr/share/doc/mingw-w64-x86-64-dev/copyright"
 
 
