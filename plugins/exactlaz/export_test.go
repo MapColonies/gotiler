@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mfbonfigli/gotiler/v3/internal/meshopttest"
 	"github.com/mfbonfigli/gotiler/v3/tiler/coord/proj"
 )
 
@@ -69,16 +70,133 @@ func DecodeForTest(t *testing.T, b []byte) []TestPoint {
 			}
 			continue
 		}
-		parts := strings.Split(name, "__")
-		for c, part := range parts {
-			shift := 0
-			if i := strings.LastIndex(part, "_W"); i >= 0 {
-				if _, err := fmt.Sscanf(part[i:], "_W%d", &shift); err == nil {
-					part = part[:i]
+		for c, part := range strings.Split(name, "__") {
+			field, word := fieldAndWord(part)
+			for i := range points {
+				points[i].Fields[field] |= int64(values[i*size+c]) << (16 * word)
+			}
+		}
+	}
+	return points
+}
+
+func fieldAndWord(part string) (string, int) {
+	word := 0
+	if i := strings.LastIndex(part, "_W"); i >= 0 {
+		if _, err := fmt.Sscanf(part[i:], "_W%d", &word); err == nil {
+			return part[:i], word
+		}
+	}
+	return part, 0
+}
+
+// DecodeGLBForTest decodes a tile written by writeGLB. The positions are scaled
+// as by its node.
+func DecodeGLBForTest(t *testing.T, b []byte) []TestPoint {
+	t.Helper()
+	size := int(binary.LittleEndian.Uint32(b[12:]))
+	if string(b[:4]) != "glTF" || int(binary.LittleEndian.Uint32(b[8:])) != len(b) || len(b)%4 != 0 {
+		t.Fatal("not a valid .glb header")
+	}
+	var g struct {
+		Extensions struct {
+			Metadata struct {
+				Schema struct {
+					Classes struct {
+						Point struct {
+							Properties map[string]struct{ Name string }
+						}
+					}
+				}
+			} `json:"EXT_structural_metadata"`
+		}
+		Nodes  []struct{ Scale [3]float64 }
+		Meshes []struct {
+			Primitives []struct{ Attributes map[string]int }
+		}
+		Accessors []struct {
+			BufferView, ComponentType, Count int
+			Type                             string
+		}
+		BufferViews []struct {
+			Extensions map[string]struct {
+				ByteOffset, ByteLength, ByteStride int
+				Filter                             string
+			}
+		}
+	}
+	if err := json.Unmarshal(b[20:20+size], &g); err != nil {
+		t.Fatal(err)
+	}
+	body := b[28+size:]
+	attributes := g.Meshes[0].Primitives[0].Attributes
+	points := make([]TestPoint, g.Accessors[attributes["POSITION"]].Count)
+	for i := range points {
+		points[i].Fields = map[string]int64{}
+	}
+	if len(attributes) > maxColumns+2 {
+		t.Errorf("the tile has %d attributes", len(attributes))
+	}
+	for name, id := range attributes {
+		a := g.Accessors[id]
+		v := g.BufferViews[a.BufferView].Extensions[meshoptExtension]
+		data, err := meshopttest.DecodeStream(body[v.ByteOffset:v.ByteOffset+v.ByteLength], a.Count, v.ByteStride)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 1
+		if a.Type != "SCALAR" {
+			n = int(a.Type[3] - '0')
+		}
+		value := func(point, c int) int64 {
+			at := data[point*v.ByteStride:]
+			switch a.ComponentType {
+			case 5120:
+				return int64(int8(at[c]))
+			case 5121:
+				return int64(at[c])
+			case 5122:
+				return int64(int16(binary.LittleEndian.Uint16(at[2*c:])))
+			case 5123:
+				return int64(binary.LittleEndian.Uint16(at[2*c:]))
+			}
+			bits := binary.LittleEndian.Uint32(at[4*c:])
+			if v.Filter != "EXPONENTIAL" || bits>>24 > 10 || bits>>23&1 != 0 {
+				t.Fatalf("%s is not stored as whole numbers", name)
+			}
+			return int64(bits&(1<<23-1)) << (bits >> 24)
+		}
+		if name == "POSITION" {
+			for i := range points {
+				for c := range 3 {
+					points[i].Position[c] = float32(float64(value(i, c)) * g.Nodes[0].Scale[c])
 				}
 			}
+			continue
+		}
+		if name == "_"+positionLow {
 			for i := range points {
-				points[i].Fields[part] |= int64(values[i*size+c]) << (16 * shift)
+				for c := range 3 {
+					points[i].Low[c] = value(i, c)
+				}
+			}
+			continue
+		}
+		if strings.Contains(name, "__") {
+			t.Errorf("the attribute name %s is not allowed in shaders", name)
+		}
+		id := name[1:]
+		if joined := g.Extensions.Metadata.Schema.Classes.Point.Properties[id].Name; joined != "" {
+			id = joined
+		}
+		parts := strings.Split(id, "__")
+		for c := range n {
+			field, word := parts[0], c // a vector of the words of one field
+			if len(parts) == n {
+				field, word = fieldAndWord(parts[c])
+			}
+			for i := range points {
+				points[i].Fields[field] |= value(i, c) << (16 * word)
 			}
 		}
 	}

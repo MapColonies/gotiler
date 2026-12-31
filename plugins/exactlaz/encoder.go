@@ -1,13 +1,20 @@
 // Package exactlaz writes LAS/LAZ files as 3D Tiles without changing a value:
 // every point, its integer coordinates and the original bits of every field.
 //
-// The tiles are .pnts files with 3DTILES_draco_point_compression. Positions
-// are quantized on the grid of the LAS file, so rounding POSITION / step
-// and adding POSITION_LOW, where a tile has it, gives the original integers. Fields wider than 16 bits, such as GPS time, are
-// split into 16-bit columns NAME_W0 (lowest) to NAME_W3, as .pnts tiles have
-// no 64-bit integers. When a file has more fields than WebGL viewers can draw,
-// columns are joined into vectors. Fields with one value in the whole data set
-// are stored once, in the tileset metadata.
+// There are two kinds of tiles. EncoderExactPNTS writes .pnts files with
+// 3DTILES_draco_point_compression. Positions are quantized on the grid of the
+// LAS file, so rounding POSITION / step and adding POSITION_LOW, where a tile
+// has it, gives the original integers. Fields wider than 16 bits, such as GPS
+// time, are split into 16-bit columns NAME_W0 (lowest) to NAME_W3.
+//
+// EncoderExactGLB writes glTF files with KHR_meshopt_compression, in which
+// POSITION holds the original integers (in tiles of more than 22 bits, with
+// POSITION_LOW) and wide fields are vectors of 16-bit
+// words. They are larger, but not of a deprecated tile format.
+//
+// When a file has more fields than WebGL viewers can draw, columns are joined
+// into vectors. Fields with one value in the whole data set are stored once, in
+// the tileset metadata.
 package exactlaz
 
 import (
@@ -28,8 +35,10 @@ import (
 )
 
 const (
-	// EncoderExactPNTS is the ID of the encoder.
+	// EncoderExactPNTS is the ID of the encoder of .pnts tiles with Draco.
 	EncoderExactPNTS = "pnts-exact"
+	// EncoderExactGLB is the ID of the encoder of glTF tiles with meshopt.
+	EncoderExactGLB = "glb-exact"
 
 	dracoExtension = "3DTILES_draco_point_compression"
 
@@ -51,10 +60,14 @@ const (
 	// The low bits of wider tiles are in the column positionLow.
 	drawnBits   = 16
 	positionLow = "POSITION_LOW"
+
+	// drawnBitsGLB is the same for glTF tiles, whose positions can be floats.
+	drawnBitsGLB = 22
 )
 
 func init() {
 	plugin.RegisterGeometryEncoder(EncoderExactPNTS, func(model.Attributes) plugin.GeometryEncoder { return &Encoder{} })
+	plugin.RegisterGeometryEncoder(EncoderExactGLB, func(model.Attributes) plugin.GeometryEncoder { return &Encoder{glb: true} })
 }
 
 // Attributes returns the attribute selection the encoder needs.
@@ -69,11 +82,26 @@ func ParentPoints(pointsPerTile int) int { return max(2, pointsPerTile*2/5) }
 type Encoder struct {
 	grid    pointcloud.LasGrid
 	project plugin.Projection
+	glb     bool // glTF tiles instead of .pnts
 }
 
 func (e *Encoder) TilesetVersion() version.TilesetVersion { return version.TilesetVersion_1_1 }
-func (e *Encoder) ContentFilename() string                { return "d.pnts" }
-func (e *Encoder) TilesetExtensions() []string            { return []string{dracoExtension} }
+func (e *Encoder) ContentFilename() string                { return "d" + e.suffix() }
+func (e *Encoder) GLTFContent() bool                      { return e.glb }
+
+func (e *Encoder) TilesetExtensions() []string {
+	if e.glb {
+		return nil // 3D Tiles 1.1 includes glTF tiles
+	}
+	return []string{dracoExtension}
+}
+
+func (e *Encoder) suffix() string {
+	if e.glb {
+		return ".glb"
+	}
+	return ".pnts"
+}
 
 func (e *Encoder) UseLasGrid(grid pointcloud.LasGrid, project plugin.Projection) {
 	e.grid, e.project = grid, project
@@ -98,7 +126,7 @@ type column struct {
 	offsets []int // of the values in the packed values of a point
 }
 
-func outputColumns(entries []model.AttributeLayoutEntry, summaries []model.AttributeSummary) []column {
+func outputColumns(entries []model.AttributeLayoutEntry, summaries []model.AttributeSummary, joinWords bool) []column {
 	var groups [][]column // the columns of each field
 	total := 0
 	for _, en := range entries {
@@ -124,11 +152,11 @@ func outputColumns(entries []model.AttributeLayoutEntry, summaries []model.Attri
 		groups = append(groups, cols)
 		total += len(cols)
 	}
-	// Separate columns compress best, so values are only joined in vectors
+	// Separate Draco columns compress best, so values are only joined in vectors
 	// when there are too many: first the words of the widest fields.
 	for words := 4; words >= 2; words -= 2 {
 		for i, g := range groups {
-			if total > maxColumns && len(g) == words {
+			if (joinWords || total > maxColumns) && len(g) == words {
 				joined := g[0]
 				for _, c := range g[1:] {
 					joined.parts = append(joined.parts, c.parts...)
@@ -167,6 +195,25 @@ func outputColumns(entries []model.AttributeLayoutEntry, summaries []model.Attri
 // name is the property name of the column: the names of its parts joined by two
 // underscores, which field names never have.
 func (c column) name() string { return strings.Join(c.parts, "__") }
+
+// gltfName is the name of the column in glTF tiles: that of the field when the
+// column holds all words of one field, and name otherwise.
+func (c column) gltfName() string {
+	field, ok := strings.CutSuffix(c.parts[0], "_W0")
+	if !ok || len(c.parts) == 1 {
+		return c.name()
+	}
+	for w, part := range c.parts {
+		if part != fmt.Sprintf("%s_W%d", field, w) {
+			return c.name()
+		}
+	}
+	return field
+}
+
+func (c column) vector() string {
+	return [...]string{"SCALAR", "VEC2", "VEC3", "VEC4"}[len(c.offsets)-1]
+}
 
 func styled(name string) bool { return name == "INTENSITY" || name == "CLASSIFICATION" }
 
@@ -233,21 +280,26 @@ func (e *Encoder) WritePieces(node tree.Node, wp plugin.WriterProvider, prefix s
 			}
 		}
 	}
-	cols := outputColumns(entries, summaries)
+	cols := outputColumns(entries, summaries, e.glb)
 	parts, places, err := e.split(records)
 	if err != nil {
 		return nil, err
 	}
 	pieces := make([]plugin.TilePiece, len(parts))
 	for i, part := range parts {
-		name := prefix + "d.pnts"
+		name := prefix + e.ContentFilename()
 		if i > 0 {
-			name = fmt.Sprintf("%sd_%d.pnts", prefix, i)
+			name = fmt.Sprintf("%sd_%d%s", prefix, i, e.suffix())
 		}
 		p := &pieces[i]
 		p.Content, p.ToECEF = name, places[i]
 		p.Min, p.Max = bounds(part)
-		if err := e.writeFile(part, p.Min, p.Max, cols, gps >= 0, wp, name); err != nil {
+		sortRecords(part, p.Min, gps >= 0)
+		write := e.writePNTS
+		if e.glb {
+			write = e.writeGLB
+		}
+		if err := write(part, p.Min, p.Max, cols, wp, name); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 	}
@@ -284,7 +336,7 @@ func (e *Encoder) split(records []record) ([][]record, [][3][4]float64, error) {
 			most = a
 		}
 	}
-	_, shift := drawnGrid(lo, hi)
+	_, shift := e.drawnGrid(lo, hi)
 	place, curved, err := e.place(lo, hi)
 	divisible := int64(hi[most])-int64(lo[most]) >= 16
 	if err != nil && !divisible {
@@ -330,14 +382,18 @@ func (e *Encoder) split(records []record) ([][]record, [][3][4]float64, error) {
 
 // drawnGrid returns the bits of POSITION for the points of a box, and how many
 // low bits of the grid positions go in positionLow.
-func drawnGrid(lo, hi [3]int32) (bits, shift int) {
+func (e *Encoder) drawnGrid(lo, hi [3]int32) (bits, shift int) {
+	most := drawnBits
+	if e.glb {
+		most = drawnBitsGLB
+	}
 	largest := uint64(1)
 	for a := range lo {
 		largest = max(largest, uint64(int64(hi[a])-int64(lo[a])))
 	}
 	for {
 		drawn := (largest + 1<<shift>>1) >> shift
-		if bits = mathbits.Len64(drawn); bits <= drawnBits {
+		if bits = mathbits.Len64(drawn); bits <= most {
 			return bits, shift
 		}
 		shift++
@@ -416,7 +472,8 @@ func (e *Encoder) place(lo, hi [3]int32) ([3][4]float64, float64, error) {
 	return m, largest, nil
 }
 
-func (e *Encoder) writeFile(records []record, lo, hi [3]int32, cols []column, byTime bool, wp plugin.WriterProvider, name string) error {
+// sortRecords orders the points of a tile by time, if they have one.
+func sortRecords(records []record, lo [3]int32, byTime bool) {
 	// The order of the points of a tile carries no meaning. Points recorded
 	// one after another are alike, so this order compresses best.
 	if !byTime {
@@ -427,8 +484,11 @@ func (e *Encoder) writeFile(records []record, lo, hi [3]int32, cols []column, by
 	slices.SortStableFunc(records, func(a, b record) int {
 		return cmp.Or(cmp.Compare(a.time, b.time), cmp.Compare(a.second, b.second))
 	})
+}
+
+func (e *Encoder) writePNTS(records []record, lo, hi [3]int32, cols []column, wp plugin.WriterProvider, name string) error {
 	n, step := len(records), e.grid.PositionStep()
-	bits, shift := drawnGrid(lo, hi)
+	bits, shift := e.drawnGrid(lo, hi)
 	// The drawn position is a multiple of 1<<shift steps, the nearest one, and
 	// the low bits are the rest, from -half to half-1.
 	half := int64(1) << shift >> 1
@@ -461,8 +521,7 @@ func (e *Encoder) writeFile(records []record, lo, hi [3]int32, cols []column, by
 			}
 		}
 		component := [...]string{"UNSIGNED_BYTE", "BYTE", "UNSIGNED_SHORT", "SHORT"}[col.typ]
-		vector := [...]string{"SCALAR", "VEC2", "VEC3", "VEC4"}[len(col.offsets)-1]
-		batch[col.name()] = map[string]any{"byteOffset": 0, "type": vector, "componentType": component}
+		batch[col.name()] = map[string]any{"byteOffset": 0, "type": col.vector(), "componentType": component}
 		ids[col.name()] = c + 1
 	}
 	if shift > 0 {
@@ -509,6 +568,10 @@ func (e *Encoder) writeFile(records []record, lo, hi [3]int32, cols []column, by
 		out = binary.LittleEndian.AppendUint32(out, uint32(v))
 	}
 	out = append(append(append(out, featureJSON...), encoded...), batchJSON...)
+	return writeAll(wp, name, out)
+}
+
+func writeAll(wp plugin.WriterProvider, name string, out []byte) error {
 	f, err := wp(name)
 	if err != nil {
 		return err

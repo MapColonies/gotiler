@@ -79,6 +79,10 @@ type LasGridEncoder interface {
 	WritePieces(n tree.Node, wp WriterProvider, prefix string) ([]TilePiece, error)
 	// TilesetExtensions names the 3D Tiles extensions of the content.
 	TilesetExtensions() []string
+	// GLTFContent reports whether the files are glTF. Their axes are those of
+	// the LAS file, with z up. The writer turns the tiles for 3D Tiles 1.1,
+	// which reads glTF as y-up, and also writes a 3D Tiles 2.0 draft tileset.
+	GLTFContent() bool
 }
 
 // StoredOnce reports whether a LasGridEncoder leaves the field out of the

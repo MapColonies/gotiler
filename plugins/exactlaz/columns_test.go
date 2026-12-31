@@ -33,7 +33,7 @@ func TestColumnsFitWebGLAndKeepEveryPart(t *testing.T) {
 		add(fmt.Sprintf("wide%d", i), model.AttributeUint32, 2)
 	}
 	entries, _ := model.AttributeLayout(summaries)
-	cols := outputColumns(entries, summaries)
+	cols := outputColumns(entries, summaries, false)
 	if len(cols) > maxColumns {
 		t.Errorf("%d columns", len(cols))
 	}

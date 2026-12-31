@@ -471,6 +471,12 @@ func getFlags(c *cliOpts) []cli.Flag {
 			Usage:       "keep every point and the original bits of every field of a LAS/LAZ file, as .pnts tiles with 3DTILES_draco_point_compression in a 3D Tiles 1.1 tileset. Replaces the options that select, change or drop data.",
 			Destination: &c.exact,
 		},
+		&cli.StringFlag{
+			Name:        "exact-format",
+			Value:       c.exactFormat,
+			Usage:       "only with --exact: \"pnts\", or \"glb\" for glTF tiles with KHR_meshopt_compression. glTF tiles are about 30% larger, but not of a deprecated format, and also get a root.tileset.gltf that follows the 3D Tiles 2.0 draft.",
+			Destination: &c.exactFormat,
+		},
 		&cli.Float64Flag{
 			Name:        "subsample",
 			Value:       c.subsample,
@@ -529,6 +535,7 @@ type cliOpts struct {
 	compression     string
 	meshoptKHR      bool
 	exact           bool
+	exactFormat     string
 	subsample       float64
 	geoTIFFColorize string
 	threeTZ         bool
@@ -562,6 +569,7 @@ func defaultCliOptions() *cliOpts {
 		inputUpAxis:           "z",
 		compression:           "meshopt",
 		meshoptKHR:            false,
+		exactFormat:           "pnts",
 		subsample:             100,
 		geoTIFFColorize:       "",
 		threeTZ:               false,
@@ -614,6 +622,12 @@ func (c *cliOpts) validate() {
 	}
 	if c.exact && (c.refineMode != "add" || c.version == "1.0" || c.zOffset != 0 || c.colorize != "" || c.subsample != 100 || c.geoTIFFColorize != "" || c.placementMode() || c.meshoptKHR) {
 		log.Fatal("--exact cannot be combined with --version 1.0, --refine-mode replace, --meshopt-khr, --crs local or options that change or drop points")
+	}
+	if c.exactFormat != "pnts" && c.exactFormat != "glb" {
+		log.Fatalf(`--exact-format: unsupported value %q, expected "pnts" or "glb"`, c.exactFormat)
+	}
+	if c.exactFormat != "pnts" && !c.exact {
+		log.Fatal("--exact-format requires --exact")
 	}
 	if c.subsample <= 0 || c.subsample > 100 {
 		log.Fatalf("--subsample: percentage must be in (0, 100], got %v", c.subsample)
@@ -866,6 +880,8 @@ func (c *cliOpts) printSummary(input, mode string) {
 
 func (c *cliOpts) compressionSummary() string {
 	switch {
+	case c.exact && c.exactFormat == "glb":
+		return "KHR_meshopt_compression, lossless"
 	case c.exact:
 		return "3DTILES_draco_point_compression, lossless"
 	case c.compression == "none":
@@ -1029,6 +1045,10 @@ func (c *cliOpts) getTilerOptions() *tiler.TilerOptions {
 	c.validate()
 	if c.exact {
 		c.attributes, c.includeWithheld = "all, unchanged", true
+		encoder := exactlaz.EncoderExactPNTS
+		if c.exactFormat == "glb" {
+			encoder = exactlaz.EncoderExactGLB
+		}
 		progressCb := tiler.ProgressCallback(progressListener)
 		if c.plain {
 			progressCb = plainListener
@@ -1038,7 +1058,7 @@ func (c *cliOpts) getTilerOptions() *tiler.TilerOptions {
 			tiler.WithParentPoints(exactlaz.ParentPoints(c.pointsPerTile)),
 			tiler.WithParentSize(exactlaz.ParentSize),
 			tiler.WithProgressCallback(progressCb),
-			tiler.WithEncoder(exactlaz.EncoderExactPNTS),
+			tiler.WithEncoder(encoder),
 			tiler.WithInitialGeometricError(c.initialGeometricError),
 			tiler.WithGECorrection(c.geCorrection),
 			tiler.WithMaxTilesPerTileset(c.maxTilesPerTileset),

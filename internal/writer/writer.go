@@ -90,7 +90,7 @@ func NewWriter(basePath string, options ...func(*StandardWriter)) (*StandardWrit
 		if w.exact == nil {
 			return nil, fmt.Errorf("geometry encoder %q needs LAS or LAZ input", w.encoderID)
 		}
-		w.exact.extensions = e.TilesetExtensions()
+		w.exact.extensions, w.exact.gltf = e.TilesetExtensions(), e.GLTFContent()
 	}
 	w.consumerFunc = func() Consumer {
 		encoder := w.encoderFactory(w.attributes)
