@@ -609,6 +609,9 @@ func (c *cliOpts) validate() {
 	if c.meshoptKHR && (c.compression != "meshopt" || c.version == "1.0") {
 		log.Fatal("--meshopt-khr requires --compression meshopt and tileset version 1.1")
 	}
+	if c.exact && (c.eightBit || c.attributes != defaultCliOptions().attributes || c.compression != "meshopt") {
+		log.Fatal("--exact keeps every field as it is and has its own compression: it cannot be combined with --8-bit, --attributes or --compression")
+	}
 	if c.exact && (c.refineMode != "add" || c.version == "1.0" || c.zOffset != 0 || c.colorize != "" || c.subsample != 100 || c.geoTIFFColorize != "" || c.placementMode() || c.meshoptKHR) {
 		log.Fatal("--exact cannot be combined with --version 1.0, --refine-mode replace, --meshopt-khr, --crs local or options that change or drop points")
 	}

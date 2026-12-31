@@ -252,6 +252,25 @@ func (t *GoTiler) processFiles(inputFiles []string, outputFolder string, sourceC
 		ItemTotal:   pointCount,
 	})
 
+	exactOpts := *opts
+	if opts.attributes.Has(pointcloud.AttrLasRecord) {
+		// Files that do not fit together are refused before the long phases.
+		if provider, ok := pointcloudFile.(pointcloud.LasGridProvider); ok {
+			exactOpts.lasGrid, err = provider.LasGrid()
+		} else {
+			err = fmt.Errorf("exact output needs LAS or LAZ input")
+		}
+		if err != nil {
+			tree.ReportProgress(reporter, tree.ProgressUpdate{
+				Phase:       "preparation",
+				Percent:     -1,
+				Message:     err.Error(),
+				IsMilestone: true,
+			})
+			return err
+		}
+	}
+
 	// PHASES 2+3: READING + SPLITTING — reservoir sampling and leaf distribution
 	err = tr.Load(pointcloudFile, convFactory, mutatorPipeline, ctx, reporter)
 	if err != nil {
@@ -265,7 +284,6 @@ func (t *GoTiler) processFiles(inputFiles []string, outputFolder string, sourceC
 	}
 
 	// PHASE 5: EXPORTING — write 3D tiles to disk
-	exactOpts := *opts
 	var w writer.Writer
 	if opts.attributes.Has(pointcloud.AttrLasRecord) {
 		conv, convErr := convFactory()
@@ -273,17 +291,9 @@ func (t *GoTiler) processFiles(inputFiles []string, outputFolder string, sourceC
 			return convErr
 		}
 		defer conv.Cleanup()
-		if provider, ok := pointcloudFile.(pointcloud.LasGridProvider); ok {
-			exactOpts.lasGrid, err = provider.LasGrid()
-		} else {
-			err = fmt.Errorf("exact output needs LAS or LAZ input")
-		}
 		exactOpts.lasConverter = conv
 	}
-	if err == nil {
-		w, err = t.writerProvider(outputFolder, &exactOpts)
-	}
-	if err != nil {
+	if w, err = t.writerProvider(outputFolder, &exactOpts); err != nil {
 		tree.ReportProgress(reporter, tree.ProgressUpdate{
 			Phase:       "exporting",
 			Percent:     -1,
