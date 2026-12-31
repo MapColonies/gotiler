@@ -1,5 +1,7 @@
 package pointcloud
 
+import "math"
+
 // AttrLasRecord is a pseudo attribute that asks a LAS/LAZ reader for the whole
 // point record with the original bits of every field, in place of a selection
 // of fields. The integer coordinates come first, as AttrLasX, AttrLasY and
@@ -24,12 +26,15 @@ type LasGrid struct {
 	Fields []LasFieldScale
 }
 
-// PositionStep isthe length of one integer step in the positions of exact
-// tiles, on every axis. The matrices of the tiles give it the real length on
-// each axis, so any scale works. It is a power of two, because readers get
-// positions back from Draco with 32-bit floats: with any other step, rounding
-// can move a point to the next step in wide tiles.
-func (g LasGrid) PositionStep() float64 { return 1.0 / 1024 }
+// PositionStep is the length of one integer step in the positions of exact
+// tiles. It is a power of two, so that positions are exact in a float, and 4 to
+// 8 times smaller than the largest scale. The matrices of the tiles then
+// enlarge: CesiumJS scales the geometric error of the whole tileset by the
+// matrix of one tile, and does not draw a tileset when that makes it small.
+func (g LasGrid) PositionStep() float64 {
+	_, exponent := math.Frexp(max(g.Scale[0], g.Scale[1], g.Scale[2]))
+	return math.Ldexp(1, min(max(exponent-3, -80), 80))
+}
 
 // LasFieldScale describes an extra field, which is stored with its raw value.
 type LasFieldScale struct {
