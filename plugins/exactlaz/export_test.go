@@ -134,7 +134,7 @@ func DecodeGLBForTest(t *testing.T, b []byte) []TestPoint {
 	for i := range points {
 		points[i].Fields = map[string]int64{}
 	}
-	if len(attributes) > maxColumns+1 {
+	if len(attributes) > maxColumns+2 {
 		t.Errorf("the tile has %d attributes", len(attributes))
 	}
 	for name, id := range attributes {
@@ -161,15 +161,23 @@ func DecodeGLBForTest(t *testing.T, b []byte) []TestPoint {
 				return int64(binary.LittleEndian.Uint16(at[2*c:]))
 			}
 			bits := binary.LittleEndian.Uint32(at[4*c:])
-			if v.Filter != "EXPONENTIAL" || bits>>24 != 0 {
+			if v.Filter != "EXPONENTIAL" || bits>>24 > 10 || bits>>23&1 != 0 {
 				t.Fatalf("%s is not stored as whole numbers", name)
 			}
-			return int64(bits)
+			return int64(bits&(1<<23-1)) << (bits >> 24)
 		}
 		if name == "POSITION" {
 			for i := range points {
 				for c := range 3 {
 					points[i].Position[c] = float32(float64(value(i, c)) * g.Nodes[0].Scale[c])
+				}
+			}
+			continue
+		}
+		if name == "_"+positionLow {
+			for i := range points {
+				for c := range 3 {
+					points[i].Low[c] = value(i, c)
 				}
 			}
 			continue

@@ -8,7 +8,8 @@
 // time, are split into 16-bit columns NAME_W0 (lowest) to NAME_W3.
 //
 // EncoderExactGLB writes glTF files with KHR_meshopt_compression, in which
-// POSITION holds the original integers and wide fields are vectors of 16-bit
+// POSITION holds the original integers (in tiles of more than 22 bits, with
+// POSITION_LOW) and wide fields are vectors of 16-bit
 // words. They are larger, but not of a deprecated tile format.
 //
 // When a file has more fields than WebGL viewers can draw, columns are joined
@@ -48,9 +49,6 @@ const (
 	// It only concerns drawing: the stored coordinates are exact.
 	maxPlacementError = 0.02
 
-	// maxBits is the most bits of a grid position in a tile, per axis.
-	maxBits = 22
-
 	// ParentSize is the largest side in meters of tiles that take points from
 	// the tiles below them. Tiles are split at about this size to be within
 	// maxPlacementError, so wider ones would be many files with few points
@@ -62,6 +60,9 @@ const (
 	// The low bits of wider tiles are in the column positionLow.
 	drawnBits   = 16
 	positionLow = "POSITION_LOW"
+
+	// drawnBitsGLB is the same for glTF tiles, whose positions can be floats.
+	drawnBitsGLB = 22
 )
 
 func init() {
@@ -335,33 +336,27 @@ func (e *Encoder) split(records []record) ([][]record, [][3][4]float64, error) {
 			most = a
 		}
 	}
-	var place [3][4]float64
-	bits, shift := drawnGrid(lo, hi)
-	if bits+shift > maxBits {
-		axis = most
-	} else {
-		var curved float64
-		var err error
-		if place, curved, err = e.place(lo, hi); err != nil {
-			return nil, nil, err
+	_, shift := e.drawnGrid(lo, hi)
+	place, curved, err := e.place(lo, hi)
+	divisible := int64(hi[most])-int64(lo[most]) >= 16
+	if err != nil && !divisible {
+		return nil, nil, err
+	}
+	var length [3]float64
+	longest := 0
+	for a := range length {
+		length[a] = columnLength(place, a) * e.grid.PositionStep()
+		if length[a]*float64(int64(hi[a])-int64(lo[a])) > length[longest]*float64(int64(hi[longest])-int64(lo[longest])) {
+			longest = a
 		}
-		var length [3]float64
-		longest := 0
-		for a := range length {
-			length[a] = columnLength(place, a) * e.grid.PositionStep()
-			if length[a]*float64(int64(hi[a])-int64(lo[a])) > length[longest]*float64(int64(hi[longest])-int64(lo[longest])) {
-				longest = a
-			}
-		}
-		rounded := float64(int64(1)<<shift>>1) * math.Hypot(math.Hypot(length[0], length[1]), length[2])
-		if e.glb {
-			rounded = 0 // glTF positions have all bits
-		}
-		if curved+rounded > maxPlacementError {
-			axis = longest
-			if rounded > curved {
-				axis = most
-			}
+	}
+	rounded := float64(int64(1)<<shift>>1) * math.Hypot(math.Hypot(length[0], length[1]), length[2])
+	if err != nil {
+		axis = most // a corner of a very wide box can be outside the reference system
+	} else if curved+rounded > maxPlacementError {
+		axis = longest
+		if rounded > curved {
+			axis = most
 		}
 	}
 	// A box of a few steps cannot be halved in a useful way.
@@ -387,18 +382,37 @@ func (e *Encoder) split(records []record) ([][]record, [][3][4]float64, error) {
 
 // drawnGrid returns the bits of POSITION for the points of a box, and how many
 // low bits of the grid positions go in positionLow.
-func drawnGrid(lo, hi [3]int32) (bits, shift int) {
+func (e *Encoder) drawnGrid(lo, hi [3]int32) (bits, shift int) {
+	most := drawnBits
+	if e.glb {
+		most = drawnBitsGLB
+	}
 	largest := uint64(1)
 	for a := range lo {
 		largest = max(largest, uint64(int64(hi[a])-int64(lo[a])))
 	}
 	for {
 		drawn := (largest + 1<<shift>>1) >> shift
-		if bits = mathbits.Len64(drawn); bits <= drawnBits {
+		if bits = mathbits.Len64(drawn); bits <= most {
 			return bits, shift
 		}
 		shift++
 	}
+}
+
+// lowType is the type of positionLow, which holds shift bits.
+func lowType(shift int) columnType {
+	if shift > 8 {
+		return columnInt16
+	}
+	return columnInt8
+}
+
+func appendLow(b []byte, v int64, shift int) []byte {
+	if lowType(shift) == columnInt16 {
+		return binary.LittleEndian.AppendUint16(b, uint16(v))
+	}
+	return append(b, byte(v))
 }
 
 func columnLength(m [3][4]float64, c int) float64 {
@@ -474,10 +488,7 @@ func sortRecords(records []record, lo [3]int32, byTime bool) {
 
 func (e *Encoder) writePNTS(records []record, lo, hi [3]int32, cols []column, wp plugin.WriterProvider, name string) error {
 	n, step := len(records), e.grid.PositionStep()
-	bits, shift := drawnGrid(lo, hi)
-	if bits+shift > maxBits {
-		return fmt.Errorf("the tile spans more than %d bits of the LAS grid", maxBits)
-	}
+	bits, shift := e.drawnGrid(lo, hi)
 	// The drawn position is a multiple of 1<<shift steps, the nearest one, and
 	// the low bits are the rest, from -half to half-1.
 	half := int64(1) << shift >> 1
@@ -490,7 +501,7 @@ func (e *Encoder) writePNTS(records []record, lo, hi [3]int32, cols []column, wp
 			drawn := (q + half) >> shift
 			positions = append(positions, float32(float64(drawn)*step))
 			if shift > 0 {
-				low = append(low, byte(int8(q-drawn<<shift)))
+				low = appendLow(low, q-drawn<<shift, shift)
 			}
 		}
 	}
@@ -514,9 +525,16 @@ func (e *Encoder) writePNTS(records []record, lo, hi [3]int32, cols []column, wp
 		ids[col.name()] = c + 1
 	}
 	if shift > 0 {
-		types, components, offsets = append(types, columnInt8), append(components, 3), append(offsets, int64(len(data)))
+		typ, component := lowType(shift), "BYTE"
+		if typ == columnInt16 {
+			component = "SHORT"
+			if len(data)%2 != 0 {
+				data = append(data, 0)
+			}
+		}
+		types, components, offsets = append(types, typ), append(components, 3), append(offsets, int64(len(data)))
 		data = append(data, low...)
-		batch[positionLow] = map[string]any{"byteOffset": 0, "type": "VEC3", "componentType": "BYTE"}
+		batch[positionLow] = map[string]any{"byteOffset": 0, "type": "VEC3", "componentType": component}
 		ids[positionLow] = len(types)
 	}
 	encoded, err := encodeDraco(positions, bits, step, types, components, data, offsets)

@@ -266,7 +266,7 @@ func (x *exactPlacer) metadata(t tree.Tree) (TilesetSchema, TilesetMetadata) {
 	}
 	integers := "LAZ coordinate = (LAZ_ORIGIN of the tile + round(POSITION / POSITION_STEP) + POSITION_LOW) * LAZ_SCALE + LAZ_OFFSET. POSITION_LOW is 0 in tiles without it. Properties X_W0, X_W1, ... are the 16-bit words of value X, lowest first."
 	if x.gltf {
-		integers = "LAZ coordinate = (LAZ_ORIGIN of the tile + POSITION) * LAZ_SCALE + LAZ_OFFSET, where POSITION is the whole number in the accessor, before the scale POSITION_STEP of the node. A property X that is a vector of UINT16 and has no name of its own holds the 16-bit words of one value, lowest first. One with a name A__B__C holds A, B and C, where the 16-bit words of X are X_W0, X_W1, ..."
+		integers = "LAZ coordinate = (LAZ_ORIGIN of the tile + POSITION + POSITION_LOW) * LAZ_SCALE + LAZ_OFFSET, where POSITION is the whole number in the accessor, before the scale POSITION_STEP of the node. POSITION_LOW is 0 in tiles without it. A property X that is a vector of UINT16 and has no name of its own holds the 16-bit words of one value, lowest first. One with a name A__B__C holds A, B and C, where the 16-bit words of X are X_W0, X_W1, ..."
 	}
 	return TilesetSchema{ID: "laz", Classes: map[string]TilesetSchemaClass{
 		"dataset": {

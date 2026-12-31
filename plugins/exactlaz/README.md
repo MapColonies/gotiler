@@ -26,7 +26,7 @@ Both have the same tiles and points.
 
 What is said above holds, with these differences:
 
-- **Coordinates.** `POSITION` holds whole numbers: LAZ integer = `LAZ_ORIGIN` + `POSITION`, before the scale of the node. There is no `POSITION_LOW`.
+- **Coordinates.** `POSITION` holds whole numbers: LAZ integer = `LAZ_ORIGIN` + `POSITION`, before the scale of the node. Only tiles more than 4,194,303 steps wide have a `_POSITION_LOW`, which is added to it.
 - **Fields wider than 16 bits** are one property, a vector of `UINT16` with the lowest word first: `GPS_TIME` is a `VEC4`.
 - **Vectors.** A joined property has an identifier such as `A_AND_B`, as shaders do not allow double underscores. Its `name` in the schema is `A__B`.
 - **Axes.** The tiles have the axes of the LAZ file, with z up. 3D Tiles 1.1 turns glTF tiles from y-up to z-up, so the transforms in `tileset.json` turn them back. `root.tileset.gltf` needs no turn. It follows a draft that may still change.

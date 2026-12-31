@@ -66,33 +66,43 @@ func (b *glbBuilder) add(data []byte, stride int, filter string, accessor jsonOb
 }
 
 // addPositions stores the grid positions measured from lo as whole numbers.
-func (b *glbBuilder) addPositions(records []record, lo, hi [3]int32) int {
+// They are multiples of 1<<shift, and the rest is returned for positionLow.
+func (b *glbBuilder) addPositions(records []record, lo, hi [3]int32, shift int) (accessor int, low []byte) {
+	half := int64(1) << shift >> 1
+	drawn := func(v int32, a int) int64 { return (int64(v) - int64(lo[a]) + half) >> shift }
 	var size [3]int64
 	for a := range size {
-		size[a] = int64(hi[a]) - int64(lo[a])
+		size[a] = drawn(hi[a], a) << shift
 	}
-	accessor := jsonObject{"type": "VEC3", "min": [3]int{}, "max": size}
+	position := jsonObject{"type": "VEC3", "min": [3]int{}, "max": size}
 	if max(size[0], size[1], size[2]) <= math.MaxUint16 {
 		data := make([]byte, 0, 8*len(records))
 		for i := range records {
 			for a, v := range records[i].pos {
-				data = binary.LittleEndian.AppendUint16(data, uint16(int64(v)-int64(lo[a])))
+				data = binary.LittleEndian.AppendUint16(data, uint16(drawn(v, a)))
 			}
 			data = append(data, 0, 0)
 		}
-		accessor["componentType"] = gltfTypes[columnUint16].component
-		return b.add(data, 8, "", accessor)
+		position["componentType"] = gltfTypes[columnUint16].component
+		return b.add(data, 8, "", position), nil
 	}
-	// Whole numbers of up to 24 bits are exact in a float. The filter value of
-	// one with exponent 0 is the number itself.
+	// The filter makes a float of 24 bits, with a sign, and an exponent in the
+	// high byte. That is exact, as drawn has at most drawnBitsGLB.
 	data := make([]byte, 0, 12*len(records))
 	for i := range records {
 		for a, v := range records[i].pos {
-			data = binary.LittleEndian.AppendUint32(data, uint32(int64(v)-int64(lo[a])))
+			d := drawn(v, a)
+			data = binary.LittleEndian.AppendUint32(data, uint32(d)|uint32(shift)<<24)
+			if shift > 0 {
+				low = appendLow(low, int64(v)-int64(lo[a])-d<<shift, shift)
+			}
+		}
+		for len(low)%4 != 0 {
+			low = append(low, 0) // glTF aligns attributes to 4 bytes
 		}
 	}
-	accessor["componentType"] = gltfFloat32
-	return b.add(data, 12, "EXPONENTIAL", accessor)
+	position["componentType"] = gltfFloat32
+	return b.add(data, 12, "EXPONENTIAL", position), low
 }
 
 func (b *glbBuilder) addColumn(records []record, col column) int {
@@ -109,10 +119,12 @@ func (b *glbBuilder) addColumn(records []record, col column) int {
 
 // writeGLB writes sorted records as a glTF tile with KHR_meshopt_compression.
 // POSITION holds the integers of the LAS grid, measured from lo, and the node
-// scales them.
+// scales them. Tiles with very wide grids have the low bits in positionLow.
 func (e *Encoder) writeGLB(records []record, lo, hi [3]int32, cols []column, wp plugin.WriterProvider, name string) error {
 	b := &glbBuilder{count: len(records)}
-	attributes := jsonObject{"POSITION": b.addPositions(records, lo, hi)}
+	_, shift := e.drawnGrid(lo, hi)
+	position, low := b.addPositions(records, lo, hi, shift)
+	attributes := jsonObject{"POSITION": position}
 	properties, sources := jsonObject{}, jsonObject{}
 	for _, col := range cols {
 		name := col.gltfName()
@@ -131,6 +143,12 @@ func (e *Encoder) writeGLB(records []record, lo, hi [3]int32, cols []column, wp 
 		properties[id] = property
 		sources[id] = jsonObject{"attribute": "_" + id}
 	}
+	if shift > 0 {
+		typ := gltfTypes[lowType(shift)]
+		attributes["_"+positionLow] = b.add(low, len(low)/len(records), "", jsonObject{"type": "VEC3", "componentType": typ.component})
+		properties[positionLow] = jsonObject{"type": "VEC3", "componentType": typ.metadata, "required": true}
+		sources[positionLow] = jsonObject{"attribute": "_" + positionLow}
+	}
 	primitive := jsonObject{"mode": 0, "attributes": attributes}
 	step := e.grid.PositionStep()
 	doc := jsonObject{
@@ -148,7 +166,7 @@ func (e *Encoder) writeGLB(records []record, lo, hi [3]int32, cols []column, wp 
 			jsonObject{"byteLength": b.uncompressedBytes, "extensions": jsonObject{meshoptExtension: jsonObject{"fallback": true}}},
 		},
 	}
-	if len(cols) > 0 {
+	if len(properties) > 0 {
 		doc["extensionsUsed"] = []string{meshoptExtension, quantizeExtension, metadataExtension}
 		doc["extensions"] = jsonObject{metadataExtension: jsonObject{
 			"schema":             jsonObject{"id": "laz", "classes": jsonObject{"point": jsonObject{"properties": properties}}},
