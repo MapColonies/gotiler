@@ -165,6 +165,7 @@ func TestEveryBitComesBack(t *testing.T) {
 	}{
 		{"wide", 20000, [3]float64{0.001, 0.001, 0.001}},
 		{"different scales", 300, [3]float64{0.01, 0.01, 0.00037}},
+		{"very fine", 1000, [3]float64{0.000001, 0.000001, 0.000001}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := filepath.Join(t.TempDir(), "in.laz")

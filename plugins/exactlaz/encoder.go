@@ -40,9 +40,6 @@ const (
 	// It only concerns drawing: the stored coordinates are exact.
 	maxPlacementError = 0.02
 
-	// maxBits is the most bits of a grid position in a tile, per axis.
-	maxBits = 22
-
 	// ParentSize is the largest side in meters of tiles that take points from
 	// the tiles below them. Tiles are split at about this size to be within
 	// maxPlacementError, so wider ones would be many files with few points
@@ -287,29 +284,27 @@ func (e *Encoder) split(records []record) ([][]record, [][3][4]float64, error) {
 			most = a
 		}
 	}
-	var place [3][4]float64
-	if bits, shift := drawnGrid(lo, hi); bits+shift > maxBits {
-		axis = most
-	} else {
-		var curved float64
-		var err error
-		if place, curved, err = e.place(lo, hi); err != nil {
-			return nil, nil, err
+	_, shift := drawnGrid(lo, hi)
+	place, curved, err := e.place(lo, hi)
+	divisible := int64(hi[most])-int64(lo[most]) >= 16
+	if err != nil && !divisible {
+		return nil, nil, err
+	}
+	var length [3]float64
+	longest := 0
+	for a := range length {
+		length[a] = columnLength(place, a) * e.grid.PositionStep()
+		if length[a]*float64(int64(hi[a])-int64(lo[a])) > length[longest]*float64(int64(hi[longest])-int64(lo[longest])) {
+			longest = a
 		}
-		var length [3]float64
-		longest := 0
-		for a := range length {
-			length[a] = columnLength(place, a) * e.grid.PositionStep()
-			if length[a]*float64(int64(hi[a])-int64(lo[a])) > length[longest]*float64(int64(hi[longest])-int64(lo[longest])) {
-				longest = a
-			}
-		}
-		rounded := float64(int64(1)<<shift>>1) * math.Hypot(math.Hypot(length[0], length[1]), length[2])
-		if curved+rounded > maxPlacementError {
-			axis = longest
-			if rounded > curved {
-				axis = most
-			}
+	}
+	rounded := float64(int64(1)<<shift>>1) * math.Hypot(math.Hypot(length[0], length[1]), length[2])
+	if err != nil {
+		axis = most // a corner of a very wide box can be outside the reference system
+	} else if curved+rounded > maxPlacementError {
+		axis = longest
+		if rounded > curved {
+			axis = most
 		}
 	}
 	// A box of a few steps cannot be halved in a useful way.
@@ -347,6 +342,21 @@ func drawnGrid(lo, hi [3]int32) (bits, shift int) {
 		}
 		shift++
 	}
+}
+
+// lowType is the type of positionLow, which holds shift bits.
+func lowType(shift int) columnType {
+	if shift > 8 {
+		return columnInt16
+	}
+	return columnInt8
+}
+
+func appendLow(b []byte, v int64, shift int) []byte {
+	if lowType(shift) == columnInt16 {
+		return binary.LittleEndian.AppendUint16(b, uint16(v))
+	}
+	return append(b, byte(v))
 }
 
 func columnLength(m [3][4]float64, c int) float64 {
@@ -419,9 +429,6 @@ func (e *Encoder) writeFile(records []record, lo, hi [3]int32, cols []column, by
 	})
 	n, step := len(records), e.grid.PositionStep()
 	bits, shift := drawnGrid(lo, hi)
-	if bits+shift > maxBits {
-		return fmt.Errorf("the tile spans more than %d bits of the LAS grid", maxBits)
-	}
 	// The drawn position is a multiple of 1<<shift steps, the nearest one, and
 	// the low bits are the rest, from -half to half-1.
 	half := int64(1) << shift >> 1
@@ -434,7 +441,7 @@ func (e *Encoder) writeFile(records []record, lo, hi [3]int32, cols []column, by
 			drawn := (q + half) >> shift
 			positions = append(positions, float32(float64(drawn)*step))
 			if shift > 0 {
-				low = append(low, byte(int8(q-drawn<<shift)))
+				low = appendLow(low, q-drawn<<shift, shift)
 			}
 		}
 	}
@@ -459,9 +466,16 @@ func (e *Encoder) writeFile(records []record, lo, hi [3]int32, cols []column, by
 		ids[col.name()] = c + 1
 	}
 	if shift > 0 {
-		types, components, offsets = append(types, columnInt8), append(components, 3), append(offsets, int64(len(data)))
+		typ, component := lowType(shift), "BYTE"
+		if typ == columnInt16 {
+			component = "SHORT"
+			if len(data)%2 != 0 {
+				data = append(data, 0)
+			}
+		}
+		types, components, offsets = append(types, typ), append(components, 3), append(offsets, int64(len(data)))
 		data = append(data, low...)
-		batch[positionLow] = map[string]any{"byteOffset": 0, "type": "VEC3", "componentType": "BYTE"}
+		batch[positionLow] = map[string]any{"byteOffset": 0, "type": "VEC3", "componentType": component}
 		ids[positionLow] = len(types)
 	}
 	encoded, err := encodeDraco(positions, bits, step, types, components, data, offsets)
