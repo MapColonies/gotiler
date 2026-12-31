@@ -54,10 +54,19 @@ func TestColumnsFitWebGLAndKeepEveryPart(t *testing.T) {
 	}
 }
 
-func TestPositionStepIsNotTooSmallForDraco(t *testing.T) {
-	for scale, want := range map[float64]float64{0.01: 0.01, 0.00025: 0.00025, 1e-7: 0.001} {
-		if got := (pointcloud.LasGrid{Scale: [3]float64{scale, 1, 1}}).PositionStep(); got != want {
-			t.Errorf("scale %v has step %v, want %v", scale, got, want)
+// Draco gives back value = integer * (range / most) with 32-bit floats.
+func TestPositionStepSurvivesDraco(t *testing.T) {
+	step := pointcloud.LasGrid{Scale: [3]float64{0.000135, 1, 1}}.PositionStep()
+	for shift := range 7 {
+		drawn := step * float64(int(1)<<shift)
+		for bits := 1; bits <= 16; bits++ {
+			most := 1<<bits - 1
+			delta := float32(float64(most)*drawn) / float32(most)
+			for i := range most + 1 {
+				if got := float32(i) * delta; float64(got) != float64(i)*drawn {
+					t.Fatalf("step %d of %d becomes %v, want %v", i, most, got, float64(i)*drawn)
+				}
+			}
 		}
 	}
 }

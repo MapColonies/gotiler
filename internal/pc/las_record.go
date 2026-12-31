@@ -24,6 +24,7 @@ type lasRecordPlan struct {
 	off    []int
 	size   int
 	grid   pointcloud.LasGrid
+	arrays []string // the names of array fields, without the index
 }
 
 func newLasRecordPlan(r *golaz.Reader, crs string) (*lasRecordPlan, error) {
@@ -109,7 +110,7 @@ func newLasRecordPlan(r *golaz.Reader, crs string) (*lasRecordPlan, error) {
 	if extra < 0 {
 		return nil, fmt.Errorf("point records of %d bytes are too short for point format %d", h.PointDataRecordLength, h.PointDataFormat)
 	}
-	if err := pl.addExtra(r.ExtraByteDescriptors(), extra); err != nil {
+	if err := pl.addExtra(r.ExtraByteDescriptors(), extraByteRecords(r), extra); err != nil {
 		return nil, err
 	}
 	return pl, nil
@@ -117,7 +118,7 @@ func newLasRecordPlan(r *golaz.Reader, crs string) (*lasRecordPlan, error) {
 
 // addExtra adds the extra bytes of the record: the described scalars and
 // arrays with their stored type, and every other byte by itself.
-func (pl *lasRecordPlan) addExtra(descs []golaz.ExtraByteDescriptor, total int) error {
+func (pl *lasRecordPlan) addExtra(descs []golaz.ExtraByteDescriptor, records [][]byte, total int) error {
 	raw := func(name string, t model.AttributeType, at, size int) {
 		pl.add(name, t, func(d []byte, p *golaz.Point) {
 			if eb := p.ExtraBytes(); at+size <= len(eb) {
@@ -149,20 +150,39 @@ func (pl *lasRecordPlan) addExtra(descs []golaz.ExtraByteDescriptor, total int) 
 			raw(n, t, next+i*size, size)
 		}
 		next += size * count
-		s := pointcloud.LasFieldScale{Name: name, Scale: 1}
-		if original := strings.TrimSpace(d.Name); !strings.EqualFold(original, name) {
-			s.Original = strings.ToValidUTF8(original, "?")
+		if count > 1 {
+			pl.arrays = append(pl.arrays, name)
 		}
-		if d.HasScale || d.HasOffset {
-			s.Scaled = true
+		if original := strings.TrimSpace(d.Name); !strings.EqualFold(original, name) {
+			pl.grid.Fields = append(pl.grid.Fields, pointcloud.LasFieldScale{Name: name, Original: strings.ToValidUTF8(original, "?")})
+		}
+		if !d.HasScale && !d.HasOffset {
+			continue
+		}
+		var record []byte // of this field: golaz only has the first scale and offset
+		for len(records) > 0 && record == nil {
+			if r := records[0]; r[2] == byte(d.DataType) && strings.TrimRight(string(r[4:36]), "\x00") == d.Name {
+				record = r
+			}
+			records = records[1:]
+		}
+		for i := range count {
+			s := pointcloud.LasFieldScale{Name: name, Scaled: true, Scale: 1}
+			if count > 1 {
+				s.Name = fmt.Sprintf("%s_%d", name, i)
+			}
 			if d.HasScale {
 				s.Scale = d.Scale
+				if record != nil {
+					s.Scale = math.Float64frombits(binary.LittleEndian.Uint64(record[112+8*i:]))
+				}
 			}
 			if d.HasOffset {
 				s.Offset = d.Offset
+				if record != nil {
+					s.Offset = math.Float64frombits(binary.LittleEndian.Uint64(record[136+8*i:]))
+				}
 			}
-		}
-		if s.Scaled || s.Original != "" {
 			pl.grid.Fields = append(pl.grid.Fields, s)
 		}
 	}
@@ -172,11 +192,21 @@ func (pl *lasRecordPlan) addExtra(descs []golaz.ExtraByteDescriptor, total int) 
 	return nil
 }
 
+// extraByteRecords returns the 192-byte descriptions of the extra fields.
+func extraByteRecords(r *golaz.Reader) [][]byte {
+	for _, v := range r.VLRs() {
+		if v.UserID == "LASF_Spec" && v.RecordID == 4 {
+			return slices.Collect(slices.Chunk(v.Data[:len(v.Data)/192*192], 192))
+		}
+	}
+	return nil
+}
+
 // freeName returns the name, with a number behind it if the record already has
 // a field of that name, or for an array one of that name and an index.
 func (pl *lasRecordPlan) freeName(name string, count int) string {
 	taken := func(name string) bool {
-		return slices.ContainsFunc(pl.schema, func(d model.AttributeDescriptor) bool {
+		return slices.Contains(pl.arrays, name) || slices.ContainsFunc(pl.schema, func(d model.AttributeDescriptor) bool {
 			if d.Name == name {
 				return true
 			}
@@ -207,7 +237,8 @@ var (
 		"attribute|varying|coherent|volatile|restrict|readonly|writeonly|resource|atomic_uint|noperspective|patch|sample|" +
 		"subroutine|common|partition|active|asm|class|union|enum|typedef|template|this|goto|inline|noinline|public|static|" +
 		"extern|external|interface|long|short|double|half|fixed|unsigned|superp|input|output|[hdf]vec[234]|filter|[iu]?image.*|" +
-		"sizeof|cast|namespace|using)$")
+		"sizeof|cast|namespace|using|" +
+		"position_low)$") // a column of exact tiles
 )
 
 // fieldName folds a field name to a metadata identifier. The result has no
@@ -223,6 +254,9 @@ func fieldName(s string) string {
 	s = strings.Trim(underscores.ReplaceAllString(s, "_"), "_")
 	if s == "" || s[0] >= '0' && s[0] <= '9' {
 		s = strings.TrimSuffix("f_"+s, "_")
+	}
+	if strings.HasPrefix(s, "bits_") {
+		s = "f_" + s // ALL_POINTS_BITS_X holds the bits of field X
 	}
 	if wordSuffix.MatchString(s) || reserved.MatchString(s) {
 		s += "_field"
